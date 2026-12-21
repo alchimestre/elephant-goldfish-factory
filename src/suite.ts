@@ -2,7 +2,7 @@ import { runInstall, runTestCommand, type CommandOutput } from "./container.ts";
 import type { RunContext } from "./context.ts";
 import type { Phase } from "./errors.ts";
 
-type Stage = "install" | "test";
+type Stage = "install" | "test" | "lint" | "typecheck";
 
 async function recordedStage(context: RunContext, phase: Phase, stage: Stage, command: string, attempt: number): Promise<CommandOutput> {
   const job = { image: context.config.sandbox_image, worktree: context.worktree, name: `egf-${context.id}-${stage}-${Date.now()}`, command };
@@ -21,6 +21,10 @@ async function recordedStage(context: RunContext, phase: Phase, stage: Stage, co
 
 export function installDependencies(context: RunContext, phase: Phase, command: string): Promise<CommandOutput> {
   return recordedStage(context, phase, "install", command, 1);
+}
+
+export function runCheckCommand(context: RunContext, phase: Phase, stage: "lint" | "typecheck", command: string): Promise<CommandOutput> {
+  return recordedStage(context, phase, stage, command, 1);
 }
 
 export function runSuite(context: RunContext, phase: Phase, attempt = 1): Promise<CommandOutput> {

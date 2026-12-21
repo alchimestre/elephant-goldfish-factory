@@ -4,6 +4,7 @@ const MS_PER_MINUTE = 60 * MS_PER_SECOND;
 export const KILL_GRACE_MS = 3 * MS_PER_SECOND;
 export const ELEPHANT_TURN_TIMEOUT_MS = 15 * MS_PER_MINUTE;
 export const IMPLEMENTER_TIMEOUT_MS = 10 * MS_PER_MINUTE;
+export const REVIEWER_TIMEOUT_MS = 5 * MS_PER_MINUTE;
 export const INSTALL_TIMEOUT_MS = 10 * MS_PER_MINUTE;
 export const TEST_TIMEOUT_MS = 5 * MS_PER_MINUTE;
 export const IMAGE_PULL_TIMEOUT_MS = 10 * MS_PER_MINUTE;
@@ -20,6 +21,9 @@ export const JEV_CONFIDENCE_FLOOR = 0.7;
 export const DECISION_STATE_MAX_TOKENS = 16_000;
 export const ESTIMATED_CHARS_PER_TOKEN = 3;
 export const MEMORY_REPLY_ATTEMPTS = 2;
+export const CODE_REVIEWERS = 3;
+export const REVIEWER_ATTEMPTS = 2;
+export const REVIEW_DIFF_MAX_CHARS = 60_000;
 
 export const CONTAINER_PIDS_LIMIT = 512;
 export const CONTAINER_CPUS = "2";

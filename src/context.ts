@@ -10,6 +10,7 @@ import type { Request } from "./request.ts";
 export interface Harnesses {
   elephant: Harness;
   implementer: Harness;
+  codeReviewer: Harness;
 }
 
 export interface RunBase {

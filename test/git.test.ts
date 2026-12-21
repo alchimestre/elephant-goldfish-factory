@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { changedFilesSince, commitSnapshot, deployKeySshCommand, git, headSha, resetTo, type GitContext } from "../src/git.ts";
+import { changedFilesSince, commitSnapshot, deployKeySshCommand, diffFiles, git, headSha, resetTo, type GitContext } from "../src/git.ts";
 
 const created: string[] = [];
 
@@ -97,4 +97,19 @@ test("trusted git does not run a core.fsmonitor command planted in the repositor
 test("the deploy key path is shell-quoted", () => {
   const command = deployKeySshCommand("/keys/it's here");
   assert.ok(command.includes(`-i '/keys/it'\\''s here'`));
+});
+
+test("diffFiles reports added and removed lines per file and marks deletions", () => {
+  const { context, base, file } = makeRepo();
+  writeFileSync(file("a.txt"), "a\nmore\nlines\n");
+  writeFileSync(file("new.txt"), "n\n");
+  rmSync(file("b.txt"));
+  git(context, ["add", "-A"]);
+  git(context, ["commit", "-q", "-m", "change"]);
+  const diff = diffFiles(context, base).sort((left, right) => left.path.localeCompare(right.path));
+  assert.deepEqual(diff, [
+    { path: "a.txt", added: 2, removed: 0, deleted: false },
+    { path: "b.txt", added: 0, removed: 1, deleted: true },
+    { path: "new.txt", added: 1, removed: 0, deleted: false },
+  ]);
 });

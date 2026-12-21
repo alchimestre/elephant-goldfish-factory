@@ -85,6 +85,27 @@ export function changedFilesSince(context: GitContext, base: string): string[] {
   });
 }
 
+export interface FileDiff {
+  path: string;
+  added: number;
+  removed: number;
+  deleted: boolean;
+}
+
+// Binary files report "-" line counts and count as zero lines.
+export function diffFiles(context: GitContext, base: string): FileDiff[] {
+  const deletions = new Set(git(context, ["diff", "--name-only", "--diff-filter=D", "--no-renames", "-z", base, "HEAD"]).split("\0").filter(Boolean));
+  const numstat = git(context, ["diff", "--numstat", "--no-renames", "-z", base, "HEAD"]);
+  return numstat
+    .split("\0")
+    .filter(Boolean)
+    .map((record) => {
+      const [added, removed, ...pathParts] = record.split("\t");
+      const path = pathParts.join("\t");
+      return { path, added: Number(added) || 0, removed: Number(removed) || 0, deleted: deletions.has(path) };
+    });
+}
+
 // Commits exactly `paths` as they are on disk, on top of `parent`, then moves the branch and worktree to that commit.
 export function commitSnapshot(context: GitContext, parent: string, message: string, paths: string[]): string {
   const commit = withScratchIndex((env) => {

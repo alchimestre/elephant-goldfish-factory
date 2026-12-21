@@ -6,9 +6,14 @@ import { FAILURE_TAIL_CHARS } from "../limits.ts";
 import { log, tail } from "../log.ts";
 import { installDependencies, runSuite } from "../suite.ts";
 
-export async function mergePhase(context: RunContext, spec: Spec): Promise<string> {
+export function syncWithMain(context: RunContext): string {
   const latestMain = fetchMain(context.git);
   if (!isAncestor(context.git, latestMain, "HEAD")) rebase(context, latestMain);
+  return latestMain;
+}
+
+export async function mergePhase(context: RunContext, spec: Spec): Promise<string> {
+  const latestMain = syncWithMain(context);
   const message = `${context.request.key}: ${context.request.title}\n\nSpec: ${spec.path}\nRun: ${context.id}`;
   const sha = squashCommit(context.git, latestMain, message);
   await verifyOnFreshClone(context, sha);

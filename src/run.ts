@@ -16,6 +16,7 @@ import { loadModels } from "./models.ts";
 import { CONFINE_EXTENSION } from "./paths.ts";
 import { alignPhase } from "./phases/align.ts";
 import { baselinePhase } from "./phases/baseline.ts";
+import { evaluatePhase } from "./phases/evaluate.ts";
 import { implementPhase } from "./phases/implement.ts";
 import { mergePhase } from "./phases/merge.ts";
 import { planPhase } from "./phases/plan.ts";
@@ -77,9 +78,11 @@ function deployKeyPath(home: string, repoUrl: string): string {
 }
 
 function harnessesFor(env: FactoryEnv, runDir: string): Harnesses {
+  const pi = new PiHarness({ agentDir: join(env.home, "pi-agent"), confineExtension: CONFINE_EXTENSION });
   return {
     elephant: new HermesHarness({ runDir, pythonLibs: join(env.home, "pylibs") }),
-    implementer: new PiHarness({ agentDir: join(env.home, "pi-agent"), confineExtension: CONFINE_EXTENSION }),
+    implementer: pi,
+    codeReviewer: pi,
   };
 }
 
@@ -128,6 +131,9 @@ async function designBuildMerge(context: RunContext, elephant: Elephant): Promis
   if (tasks.length > 1) log(`the walking skeleton runs only the first of ${tasks.length} tasks`);
   enter(context, "implement");
   await implementPhase(context, elephant, spec, first!);
+  enter(context, "evaluate");
+  const report = await evaluatePhase(context, spec, [first!]);
+  if (!report.passed) throw new GiveUpError("evaluate", report.summary);
   enter(context, "merge");
   return mergePhase(context, spec);
 }

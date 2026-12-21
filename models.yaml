@@ -8,3 +8,8 @@ implementer:
   provider: anthropic
   model: claude-haiku-5-5
   effort: low
+code_reviewer:
+  harness: pi
+  provider: anthropic
+  model: claude-haiku-5-5
+  effort: low

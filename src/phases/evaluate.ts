@@ -1,0 +1,115 @@
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { assertWithinBudget } from "../budget.ts";
+import { acceptanceIdsNotNamed, codeLinesChanged, filesOutsideTaskList, isTestFile, protectedPathChanges, testRemovals, type CodeCheck } from "../code-checks.ts";
+import { recordTurn, type RunContext, type Spec } from "../context.ts";
+import { buildReport, writeReport, type EvaluateReport, type ReviewerResult } from "../evaluate-report.ts";
+import { GiveUpError } from "../errors.ts";
+import { diffFiles, git, headSha, resetTo, type FileDiff } from "../git.ts";
+import type { HarnessEvent } from "../harness/harness.ts";
+import { CODE_REVIEWERS, FAILURE_TAIL_CHARS, REVIEW_DIFF_MAX_CHARS, REVIEWER_ATTEMPTS, REVIEWER_TIMEOUT_MS } from "../limits.ts";
+import { log, tail } from "../log.ts";
+import { loadRole, roleFilePath } from "../roles.ts";
+import { parseVerdict, type CheckVerdict } from "../review.ts";
+import { runCheckCommand } from "../suite.ts";
+import type { Task } from "../tasks.ts";
+import { bulletList, fillTemplate } from "../text.ts";
+import { syncWithMain } from "./merge.ts";
+
+export async function evaluatePhase(context: RunContext, spec: Spec, tasks: Task[]): Promise<EvaluateReport> {
+  const base = syncWithMain(context);
+  const diff = diffFiles(context.git, base);
+  const codeLines = codeLinesChanged(diff, spec.path, context.config.test_globs);
+  const codeChecks = [...diffChecks(context, spec, tasks, diff, codeLines), acceptanceCheck(context, tasks, diff), ...(await containerChecks(context))];
+  const codeChecksPassed = codeChecks.every((check) => check.problems.length === 0);
+  const reviews = codeChecksPassed ? await runReviewers(context, spec, tasks, base, diff) : [];
+  const report = buildReport(codeChecks, reviews);
+  writeReport(context.dir, report);
+  log(`evaluate: ${report.passed ? "passed" : `blocked\n${report.summary}`}`);
+  const cap = context.config.diff_cap_lines;
+  if (codeLines > cap) throw new GiveUpError("evaluate", `the change is ${codeLines} changed code lines, over the cap of ${cap}; split the request`);
+  return report;
+}
+
+function diffChecks(context: RunContext, spec: Spec, tasks: Task[], diff: FileDiff[], codeLines: number): CodeCheck[] {
+  const { config } = context;
+  const paths = diff.map((file) => file.path);
+  return [
+    { name: "files only in the task list", problems: filesOutsideTaskList(paths, tasks, config, spec.path) },
+    { name: "protected paths untouched", problems: protectedPathChanges(paths, config) },
+    { name: `diff under ${config.diff_cap_lines} changed code lines`, problems: codeLines > config.diff_cap_lines ? [`${codeLines} changed code lines`] : [] },
+    { name: "no test deleted or shortened", problems: testRemovals(diff, config.test_globs, tasks) },
+  ];
+}
+
+function acceptanceCheck(context: RunContext, tasks: Task[], diff: FileDiff[]): CodeCheck {
+  const tests = diff.filter((file) => !file.deleted && isTestFile(file.path, context.config.test_globs));
+  const texts = tests.map((file) => readFileSync(join(context.worktree, file.path), "utf8"));
+  const unnamed = acceptanceIdsNotNamed(tasks.flatMap((task) => task.acceptance), texts);
+  return { name: "acceptance check IDs named by tests", problems: unnamed.map((id) => `${id} is named by no new or changed test`) };
+}
+
+async function containerChecks(context: RunContext): Promise<CodeCheck[]> {
+  const { lint_command, typecheck_command } = context.config;
+  const checks: CodeCheck[] = [];
+  if (lint_command) checks.push(await containerCheck(context, "lint", lint_command));
+  if (typecheck_command) checks.push(await containerCheck(context, "typecheck", typecheck_command));
+  resetTo(context.git, headSha(context.git), false);
+  return checks;
+}
+
+async function containerCheck(context: RunContext, stage: "lint" | "typecheck", command: string): Promise<CodeCheck> {
+  const output = await runCheckCommand(context, "evaluate", stage, command);
+  return { name: `${stage} green`, problems: output.ok ? [] : [`\`${command}\` failed:\n${tail(output.output, FAILURE_TAIL_CHARS)}`] };
+}
+
+async function runReviewers(context: RunContext, spec: Spec, tasks: Task[], base: string, diff: FileDiff[]): Promise<ReviewerResult[]> {
+  const ids = [...new Set(tasks.flatMap((task) => task.acceptance))];
+  const prompt = reviewPrompt(context, spec, ids, base, diff);
+  const results: ReviewerResult[] = [];
+  for (let reviewer = 1; reviewer <= CODE_REVIEWERS; reviewer += 1) {
+    results.push(await runReviewer(context, prompt, ids, reviewer));
+  }
+  return results;
+}
+
+async function runReviewer(context: RunContext, prompt: string, ids: string[], reviewer: number): Promise<ReviewerResult> {
+  let failure = "";
+  for (let attempt = 1; attempt <= REVIEWER_ATTEMPTS; attempt += 1) {
+    assertWithinBudget(context.db, context.id, context.config.run_budget_usd, "evaluate");
+    const outcome = await reviewAttempt(context, prompt, ids, reviewer, attempt);
+    if ("checks" in outcome) return { reviewer, checks: outcome.checks };
+    failure = outcome.failure;
+    log(`reviewer ${reviewer} attempt ${attempt} failed: ${failure}`);
+  }
+  return { reviewer, failure };
+}
+
+async function reviewAttempt(context: RunContext, prompt: string, ids: string[], reviewer: number, attempt: number): Promise<{ checks: CheckVerdict[] } | { failure: string }> {
+  const pin = context.models.code_reviewer;
+  const session = context.harnesses.codeReviewer.start({ worktree: context.worktree, pin, token: context.env.anthropicToken, roleFile: roleFilePath("code-reviewer") });
+  const eventLog = join(context.dir, `evaluate-review-${reviewer}-${attempt}.jsonl`);
+  const onEvent = (event: HarnessEvent) => appendFileSync(eventLog, `${JSON.stringify(event)}\n`);
+  const turn = await session.send(prompt, { timeoutMs: REVIEWER_TIMEOUT_MS, onEvent });
+  await session.close();
+  recordTurn(context, { phase: "evaluate", role: `code-reviewer-${reviewer}`, pin, attempt }, turn);
+  resetTo(context.git, headSha(context.git), false);
+  if (turn.status !== "ok") return { failure: `the session ${turn.status}: ${turn.detail ?? ""}` };
+  try {
+    return { checks: parseVerdict(turn.summary, ids, context.worktree) };
+  } catch (error) {
+    return { failure: (error as Error).message };
+  }
+}
+
+function reviewPrompt(context: RunContext, spec: Spec, ids: string[], base: string, diff: FileDiff[]): string {
+  const fullDiff = git(context.git, ["diff", "--no-ext-diff", base, "HEAD"]);
+  const truncated = fullDiff.length > REVIEW_DIFF_MAX_CHARS;
+  return fillTemplate(loadRole("code-reviewer-task"), {
+    spec_path: spec.path,
+    acceptance_ids: ids.join(", "),
+    base,
+    changed_files: bulletList(diff.map((file) => file.path)),
+    diff: truncated ? `${fullDiff.slice(0, REVIEW_DIFF_MAX_CHARS)}\n[diff truncated; read the changed files]` : fullDiff,
+  });
+}
