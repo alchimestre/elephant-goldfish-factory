@@ -12,6 +12,7 @@ import { git, headSha, type GitContext } from "../src/git.ts";
 import type { Harness, TurnResult } from "../src/harness/harness.ts";
 import { loadModels } from "../src/models.ts";
 import { evaluatePhase } from "../src/phases/evaluate.ts";
+import { RunState } from "../src/run-state.ts";
 import type { Task } from "../src/tasks.ts";
 
 const SPEC_PATH = "docs/specs/EGF-1-clamp.md";
@@ -89,6 +90,7 @@ function setup(reviewerReplies: string[], extraFiles: Record<string, string> = {
     worktree,
     git: clone,
     db,
+    state: new RunState(db, "run-1"),
     models: loadModels(),
     env: { anthropicToken: "unused" },
     config: parseFactoryConfig(CONFIG_TEXT),

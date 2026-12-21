@@ -8,6 +8,11 @@ implementer:
   provider: anthropic
   model: claude-haiku-5-5
   effort: low
+escalation:
+  harness: pi
+  provider: anthropic
+  model: claude-sonnet-5-5
+  effort: low
 plan_reviewer:
   harness: pi
   provider: anthropic

@@ -1,10 +1,11 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CodeCheck } from "./code-checks.ts";
 import { CODE_REVIEWERS } from "./limits.ts";
 import type { CheckVerdict } from "./review.ts";
 
 export const EVALUATE_REPORT_FILE = "evaluate-report.md";
+const REVIEWS_FILE = "evaluate-reviews.json";
 
 export interface ReviewerResult {
   reviewer: number;
@@ -36,6 +37,15 @@ export function renderReport(report: EvaluateReport): string {
   if (report.reviews.length === 0) lines.push("Not run: a code check failed.");
   report.reviews.forEach((review) => lines.push(...renderReview(review)));
   return `${lines.join("\n")}\n`;
+}
+
+export function saveReviews(runDir: string, reviews: ReviewerResult[]): void {
+  writeFileSync(join(runDir, REVIEWS_FILE), JSON.stringify(reviews));
+}
+
+export function loadReviews(runDir: string): ReviewerResult[] | undefined {
+  const path = join(runDir, REVIEWS_FILE);
+  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as ReviewerResult[]) : undefined;
 }
 
 export function writeReport(runDir: string, report: EvaluateReport): void {

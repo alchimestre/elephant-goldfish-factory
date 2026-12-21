@@ -8,12 +8,12 @@ import {
   DECISION_STATE_MAX_TOKENS,
   ELEPHANT_CHOICE_ATTEMPTS,
   ELEPHANT_TURN_TIMEOUT_MS,
-  CHARS_PER_TOKEN,
+  ESTIMATED_CHARS_PER_TOKEN,
   JEV_CONFIDENCE_FLOOR,
 } from "./limits.ts";
 import { log } from "./log.ts";
 
-const STATE_MAX_CHARS = DECISION_STATE_MAX_TOKENS * CHARS_PER_TOKEN;
+const STATE_MAX_CHARS = DECISION_STATE_MAX_TOKENS * ESTIMATED_CHARS_PER_TOKEN;
 const ELISION_MARKER = "\n[... middle of the state left out to fit the input cap ...]\n";
 const HALF = 2;
 const CHOICE_LINE = /^\s*CHOICE:\s*`?([A-Za-z_]+)`?\s*$/gim;

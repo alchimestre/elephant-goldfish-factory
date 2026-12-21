@@ -45,7 +45,7 @@ export function git(context: GitContext, args: string[], options: GitOptions = {
 }
 
 export function cloneReadOnly(context: GitContext, url: string, destination: string, branch: string): void {
-  git(context, ["clone", "--no-hardlinks", "--", url, destination], { network: true });
+  git(context, ["clone", "--no-hardlinks", "--branch", "main", "--", url, destination], { network: true });
   const clone = { ...context, cwd: destination };
   git(clone, ["remote", "set-url", "--push", "origin", READ_ONLY_PUSH_URL]);
   git(clone, ["checkout", "-b", branch]);
@@ -57,6 +57,10 @@ export function cloneLocal(context: GitContext, destination: string): void {
 
 export function headSha(context: GitContext): string {
   return git(context, ["rev-parse", "HEAD"]).trim();
+}
+
+export function headTree(context: GitContext): string {
+  return git(context, ["rev-parse", "HEAD^{tree}"]).trim();
 }
 
 // The index inside the worktree is session-writable (assume-unchanged, renames), so every snapshot is staged into a throwaway index.
@@ -125,6 +129,15 @@ export function squashCommit(context: GitContext, parent: string, message: strin
   return commit;
 }
 
+// The sandbox blocks pushes, not commits: whatever a session committed or changed is undone, even when the session threw.
+export async function restoringHead<T>(context: GitContext, head: string, body: () => Promise<T>): Promise<T> {
+  try {
+    return await body();
+  } finally {
+    resetTo(context, head, false);
+  }
+}
+
 // The real index is deleted first: reset --hard skips entries a session marked assume-unchanged.
 export function resetTo(context: GitContext, commit: string, removeIgnored: boolean): void {
   rmSync(join(context.cwd, ".git", "index"), { force: true });
@@ -146,6 +159,38 @@ export function rebaseOnto(context: GitContext, commit: string): void {
   }
 }
 
+const MERGE_TREE_CONFLICT_STATUS = 1;
+
+// A rebase cannot hand its stopped state to a session, so a conflict is committed as a merge of main with its markers in place; the session's resolution is committed on top.
+export function commitConflictMerge(context: GitContext, latestMain: string): { commit: string; files: string[] } {
+  const { tree, files } = mergeTree(context, latestMain);
+  const commit = git(context, ["commit-tree", tree, "-p", "HEAD", "-p", latestMain, "-m", "Merge main into the run branch"]).trim();
+  git(context, ["reset", "--hard", "--quiet", commit]);
+  return { commit, files };
+}
+
+function mergeTree(context: GitContext, latestMain: string): { tree: string; files: string[] } {
+  let output: string;
+  try {
+    output = git(context, ["merge-tree", "--write-tree", "--name-only", "-z", "HEAD", latestMain]);
+  } catch (error) {
+    const failed = error as { status?: number; stdout?: string };
+    if (failed.status !== MERGE_TREE_CONFLICT_STATUS || typeof failed.stdout !== "string") throw error;
+    output = failed.stdout;
+  }
+  const [tree, ...rest] = output.split("\0");
+  const end = rest.indexOf("");
+  return { tree: tree!, files: end < 0 ? rest : rest.slice(0, end) };
+}
+
+export function mergeBase(context: GitContext, first: string, second: string): string {
+  return git(context, ["merge-base", first, second]).trim();
+}
+
+export function filesChangedBetween(context: GitContext, from: string, to: string): string[] {
+  return git(context, ["diff", "--name-only", "--no-renames", "-z", from, to]).split("\0").filter(Boolean);
+}
+
 export function isAncestor(context: GitContext, ancestor: string, descendant: string): boolean {
   try {
     git(context, ["merge-base", "--is-ancestor", ancestor, descendant]);
@@ -157,4 +202,22 @@ export function isAncestor(context: GitContext, ancestor: string, descendant: st
 
 export function pushFastForward(context: GitContext, url: string): void {
   git(context, ["push", "--", url, "HEAD:refs/heads/main"], { network: true });
+}
+
+// A branch rewound by a re-align is replaced, but only if it is still what was read a moment ago.
+export function pushBranch(context: GitContext, url: string, branch: string): void {
+  const remoteTip = remoteBranchSha(context, url, branch);
+  const forward = remoteTip === undefined || isAncestor(context, remoteTip, "HEAD");
+  const lease = forward ? [] : [`--force-with-lease=refs/heads/${branch}:${remoteTip}`];
+  git(context, ["push", ...lease, "--", url, `HEAD:refs/heads/${branch}`], { network: true });
+}
+
+export function remoteBranchSha(context: GitContext, url: string, branch: string): string | undefined {
+  const listing = git(context, ["ls-remote", "--", url, `refs/heads/${branch}`], { network: true }).trim();
+  return listing ? listing.split(/\s/)[0] : undefined;
+}
+
+export function fastForwardToRemote(context: GitContext, url: string, branch: string): void {
+  git(context, ["fetch", "--", url, `refs/heads/${branch}`], { network: true });
+  git(context, ["merge", "--ff-only", "FETCH_HEAD"]);
 }

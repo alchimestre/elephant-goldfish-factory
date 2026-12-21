@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { recordTurn, type Elephant, type RunContext } from "./context.ts";
 import type { FactoryDb } from "./db.ts";
-import { CHARS_PER_TOKEN, CODEBASE_MAP_CAP_TOKENS, ELEPHANT_TURN_TIMEOUT_MS, LESSONS_CAP_TOKENS, MEMORY_REPLY_ATTEMPTS } from "./limits.ts";
+import { MEMORY_CHARS_PER_TOKEN, CODEBASE_MAP_CAP_TOKENS, ELEPHANT_TURN_TIMEOUT_MS, LESSONS_CAP_TOKENS, MEMORY_REPLY_ATTEMPTS } from "./limits.ts";
 import { lineDiff } from "./line-diff.ts";
 import { log } from "./log.ts";
 import { loadRole } from "./roles.ts";
@@ -32,7 +32,7 @@ export function memoryLocation(context: RunContext): MemoryLocation {
 }
 
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / CHARS_PER_TOKEN);
+  return Math.ceil(text.length / MEMORY_CHARS_PER_TOKEN);
 }
 
 export function readMemory(dir: string): MemoryContents {

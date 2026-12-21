@@ -39,7 +39,7 @@ export interface NonMerge {
 
 // Called by Evaluate when code refuses the merge; `options` leaves out every route whose cap is spent.
 export function decideNonMergeRoute(context: RunContext, elephant: Elephant, input: NonMerge): Promise<Decision<NonMergeRouteOption>> {
-  return decide(context, elephant, { point: "non_merge_route", phase: "merge", state: input.evaluateReport, options: input.options });
+  return decide(context, elephant, { point: "non_merge_route", phase: "evaluate", state: input.evaluateReport, options: input.options });
 }
 
 function describeTask(task: Task): string {

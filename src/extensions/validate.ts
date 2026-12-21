@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
 import { DECISION_POINTS, optionsOf, type DecisionPointId } from "../decision-points.ts";
 import { BUILTIN_TOOLS } from "../harness/pi/tool-names.ts";
@@ -49,11 +49,21 @@ function assertFixedCore(extension: Extension): void {
   for (const role of [...Object.keys(extension.rolePromptAdditions ?? {}), ...Object.keys(extension.rolePromptReplacements ?? {})]) {
     if (!existsSync(join(ROLES_DIR, `${role}.md`))) throw new Error(`role ${role} does not exist`);
   }
-  for (const role of Object.keys(extension.rolePromptReplacements ?? {})) {
-    if (GATE_ROLES.includes(role)) throw new Error(`role ${role} feeds the merge gate and cannot be replaced`);
+  for (const role of [...Object.keys(extension.rolePromptAdditions ?? {}), ...Object.keys(extension.rolePromptReplacements ?? {})]) {
+    if (GATE_ROLES.includes(role)) throw new Error(`role ${role} feeds the merge gate; its prompt cannot be added to or replaced`);
   }
   for (const [point, options] of Object.entries(extension.decisionPointOptions ?? {})) {
     assertKnownOptions(point, Object.keys(options));
+  }
+}
+
+// Pi loads these files into an unconfined process, so each must be a regular file under a directory the run's sessions cannot write.
+export function assertToolFilesConfined(extension: Extension, allowedRoots: readonly string[]): void {
+  const roots = allowedRoots.filter(existsSync).map((root) => realpathSync(root));
+  for (const tool of extension.tools ?? []) {
+    const real = existsSync(tool.piExtension) ? realpathSync(tool.piExtension) : undefined;
+    if (!real || !statSync(real).isFile()) throw new Error(`tool ${tool.name}: ${tool.piExtension} is not a file`);
+    if (!roots.some((root) => real.startsWith(`${root}${sep}`))) throw new Error(`tool ${tool.name}: ${tool.piExtension} lies outside the factory extensions and the pinned .factory directory`);
   }
 }
 

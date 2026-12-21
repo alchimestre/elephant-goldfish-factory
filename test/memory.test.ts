@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { FactoryDb } from "../src/db.ts";
-import { CHARS_PER_TOKEN, CODEBASE_MAP_CAP_TOKENS, LESSONS_CAP_TOKENS } from "../src/limits.ts";
+import { MEMORY_CHARS_PER_TOKEN, CODEBASE_MAP_CAP_TOKENS, LESSONS_CAP_TOKENS } from "../src/limits.ts";
 import { finishElephant, formatMemoryForPrompt, parseMemoryReply, readMemory, recordOperatorEdits, writeMemory, type MemoryLocation } from "../src/memory.ts";
 
 let root: string;
@@ -49,14 +49,14 @@ test("a reply within both caps parses to the file contents", () => {
 });
 
 test("a reply over a cap names the file and is rejected", () => {
-  const oversize = "x".repeat(CODEBASE_MAP_CAP_TOKENS * CHARS_PER_TOKEN + 1);
+  const oversize = "x".repeat(CODEBASE_MAP_CAP_TOKENS * MEMORY_CHARS_PER_TOKEN + 1);
   assert.throws(() => parseMemoryReply(reply("ok", oversize)), /codebase-map\.md: about \d+ tokens, over the 4000 token cap/);
-  const oversizeLessons = "x".repeat(LESSONS_CAP_TOKENS * CHARS_PER_TOKEN + 1);
+  const oversizeLessons = "x".repeat(LESSONS_CAP_TOKENS * MEMORY_CHARS_PER_TOKEN + 1);
   assert.throws(() => parseMemoryReply(reply(oversizeLessons, "ok")), /lessons\.md: .*16000 token cap/);
 });
 
 test("a reply at exactly the cap passes", () => {
-  const atCap = "x".repeat(CODEBASE_MAP_CAP_TOKENS * CHARS_PER_TOKEN);
+  const atCap = "x".repeat(CODEBASE_MAP_CAP_TOKENS * MEMORY_CHARS_PER_TOKEN);
   assert.equal(parseMemoryReply(reply("ok", atCap))["codebase-map.md"].trim(), atCap);
 });
 

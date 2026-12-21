@@ -7,6 +7,7 @@ import type { ModelPin, Models } from "./models.ts";
 import type { Phase } from "./errors.ts";
 import type { Request } from "./request.ts";
 import type { RunState } from "./run-state.ts";
+import { assertAfterTurn } from "./turn-guards.ts";
 import type { RunReporter } from "./tracker/reporter.ts";
 
 export interface Harnesses {
@@ -47,7 +48,8 @@ export interface TurnRecord {
   attempt?: number;
 }
 
-export function recordTurn(context: RunBase, record: TurnRecord, turn: TurnResult): void {
+// Records the turn's spend, then gives the run up or parks it when the turn left a limit crossed.
+export function recordTurn(context: RunContext, record: TurnRecord, turn: TurnResult): void {
   context.db.recordStep({
     runId: context.id,
     phase: record.phase,
@@ -62,6 +64,7 @@ export function recordTurn(context: RunBase, record: TurnRecord, turn: TurnResul
     durationMs: turn.durationMs,
     detail: turn.detail,
   });
+  assertAfterTurn(context, record.phase, record.role, turn);
 }
 
 export type Elephant = HarnessSession;

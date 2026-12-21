@@ -9,6 +9,7 @@ import { stepEvents } from "../src/tracker/events.ts";
 import { endBody } from "../src/tracker/posts.ts";
 import { RunCanceledError, TrackerReporter } from "../src/tracker/reporter.ts";
 import { runOutcome } from "../src/tracker/run-end.ts";
+import { memoryStore, type StateStore } from "../src/run-state.ts";
 
 interface Call {
   method: string;
@@ -69,7 +70,7 @@ test("a merged run streams its events in order, keeps one status comment and rep
   const reporter = newReporter();
   reporter.start();
   reporter.phase("align");
-  reporter.spec("docs/specs/EGF-9-x.md", "the spec text");
+  reporter.spec("docs/specs/EGF-9-x.md", "the spec text", 0);
   reporter.task(1, 3);
   reporter.step({ runId: "run-1", phase: "implement", role: "implementer", status: "ok", attempt: 1, inputTokens: 100, outputTokens: 40, costUsd: 0.25 });
   reporter.step({ runId: "run-1", phase: "implement", role: "container-test", status: "ok", inputTokens: 5 });
@@ -122,10 +123,11 @@ test("an unchanged Evaluate report is posted once", async () => {
 });
 
 test("a pause posts the failing output and ends the agent run as parked success", async () => {
-  const body = endBody({ kind: "paused", message: "main is red" }, { branch: "b", costUsd: 0, requesterMention: "@requester", reportPosted: false });
+  const paused = { kind: "parked", reason: "repository_paused", message: "main is red", ordinal: 1, round: 0 } as const;
+  const body = endBody(paused, { branch: "b", costUsd: 0, requesterMention: "@requester", reportPosted: false });
   assert.match(body, /^@requester The repository is paused/);
   assert.match(body, /main is red/);
-  assert.equal(runOutcome({ kind: "paused", message: "main is red" }, { inputTokens: 0, outputTokens: 0 }).status, "success");
+  assert.equal(runOutcome(paused, { inputTokens: 0, outputTokens: 0 }).status, "success");
 });
 
 test("a cancel reported on an events reply rejects the cancel promise and silences later posts", async () => {
@@ -147,4 +149,56 @@ test("the heartbeat request names the leased attempt", async () => {
   const canceled = await new TrackerApi("https://tracker.example", "k").heartbeat(7, 2);
   assert.equal(canceled, false);
   assert.deepEqual(calls[0], { method: "POST", path: "/agent-runs/7/heartbeat", body: { attempt: 2 } });
+});
+
+const PARKED_END = { kind: "parked", reason: "usage_window", message: "window exhausted", ordinal: 1, round: 0 } as const;
+
+function reporterOn(state: StateStore): TrackerReporter {
+  return new TrackerReporter({
+    api: new TrackerApi("https://tracker.example", "agent-key"),
+    agentRun: AGENT_RUN,
+    runId: "run-1",
+    runDir,
+    branch: "factory/run-1",
+    requesterMention: "@requester",
+    state,
+  });
+}
+
+test("a run resumed under an agent run that already ended only comments: no heartbeat, events or result", async () => {
+  const state = memoryStore();
+  const parking = reporterOn(state);
+  parking.start();
+  await parking.finish(PARKED_END);
+  calls.length = 0;
+  const resumed = reporterOn(state);
+  resumed.start();
+  await resumed.finish({ kind: "merged", sha: "abc123" });
+  assert.deepEqual(calls.filter((call) => /\/(events|result|heartbeat)$/.test(call.path)), []);
+  assert.ok(commentBodies().some((body) => body.includes("Merged `abc123`")));
+});
+
+test("an end post whose marker is still pending is not posted again when the comment is already on the issue", async () => {
+  const state = memoryStore();
+  const body = endBody({ kind: "merged", sha: "abc123" }, { branch: "factory/run-1", costUsd: 0, requesterMention: "@requester", reportPosted: false });
+  state.set("tracker_end_posted_merged", "pending");
+  mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname.replace(/^\/api/, "");
+    calls.push({ method: String(init.method), path, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (path.endsWith("/feed")) return Response.json({ items: [{ id: 1, kind: "comment", body }] });
+    if (path.endsWith("/events")) return Response.json({ nextOffset: 1, truncated: false, canceled: false });
+    return Response.json({ id: 500, canceled: false });
+  });
+  const reporter = reporterOn(state);
+  await reporter.finish({ kind: "merged", sha: "abc123" });
+  assert.equal(commentBodies().filter((posted) => posted.includes("Merged `abc123`")).length, 0);
+  assert.equal(state.get("tracker_end_posted_merged"), "1");
+});
+
+test("a paused run's end post does not stop the merged post later", async () => {
+  const state = memoryStore();
+  await reporterOn(state).finish(PARKED_END);
+  await reporterOn(state).finish({ kind: "merged", sha: "abc123" });
+  assert.ok(commentBodies().some((body) => body.includes("continues by itself")));
+  assert.ok(commentBodies().some((body) => body.includes("Merged `abc123`")));
 });

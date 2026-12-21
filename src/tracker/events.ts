@@ -28,7 +28,8 @@ export function stepEvents(ordinal: number, step: StepRow): TrackerEvent[] {
 }
 
 export function endEvents(messageId: string, end: RunEnd): TrackerEvent[] {
-  const closing = end.kind === "merged" || end.kind === "paused" ? { type: "RUN_FINISHED" } : { type: "RUN_ERROR", message: endSummary(end) };
+  const finished = end.kind === "merged" || end.kind === "parked";
+  const closing = finished ? { type: "RUN_FINISHED" } : { type: "RUN_ERROR", message: endSummary(end) };
   return [...messageEvents(messageId, endSummary(end)), closing];
 }
 

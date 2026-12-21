@@ -10,9 +10,26 @@ export class GiveUpError extends Error {
   }
 }
 
-export class PausedError extends GiveUpError {
-  constructor(message: string) {
-    super("baseline", message);
-    this.name = "PausedError";
+export type ParkReason = "spec_review" | "usage_window" | "repository_paused";
+
+interface ParkDetail {
+  until?: Date;
+  round?: number;
+}
+
+// Not a give-up: the run keeps its state and waits for what the reason names.
+export class ParkedError extends Error {
+  phase: Phase;
+  reason: ParkReason;
+  until: Date | undefined;
+  round: number | undefined;
+
+  constructor(phase: Phase, reason: ParkReason, message: string, detail: ParkDetail = {}) {
+    super(message);
+    this.name = "ParkedError";
+    this.phase = phase;
+    this.reason = reason;
+    this.until = detail.until;
+    this.round = detail.round;
   }
 }

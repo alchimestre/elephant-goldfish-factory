@@ -5,6 +5,7 @@ import { CONFIG_PATH, parseFactoryConfig, type FactoryConfig } from "./config.ts
 import { git, type GitContext } from "./git.ts";
 import { log } from "./log.ts";
 
+const MAIN_BRANCH = "main";
 const PAUSE_PUSH_ATTEMPTS = 3;
 const PAUSE_COMMIT_MESSAGE = "factory: pause the repository, main is red";
 const PAUSED_LINE = /^paused:[ \t]*[^\s#]+/m;
@@ -48,7 +49,7 @@ function commitPause(checkout: GitContext, repoUrl: string): void {
 function withMainCheckout<T>(sshCommand: string, repoUrl: string, body: (checkout: GitContext) => T): T {
   const scratch = mkdtempSync(join(tmpdir(), "egf-repo-"));
   try {
-    git({ cwd: scratch, sshCommand }, ["clone", "--quiet", "--depth", "1", "--", repoUrl, "checkout"], { network: true });
+    git({ cwd: scratch, sshCommand }, ["clone", "--quiet", "--depth", "1", "--branch", MAIN_BRANCH, "--", repoUrl, "checkout"], { network: true });
     return body({ cwd: join(scratch, "checkout"), sshCommand });
   } finally {
     rmSync(scratch, { recursive: true, force: true });

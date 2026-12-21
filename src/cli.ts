@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
+import { runBenchCommand } from "./bench/command.ts";
+import { warnIfBenchStale } from "./bench/stale.ts";
 import { assertRepoListed, loadDotEnv, readFactoryEnv } from "./env.ts";
 import { collectGarbageOf, runDaemon } from "./daemon.ts";
 import { runShutdownHooks } from "./process.ts";
 import { executeRun, resumeRun, type RunInput, type RunResult } from "./run.ts";
 
 const WHOLE_NUMBER = /^\d+$/;
-const USAGE = "usage: factory run --repo <git-ssh-url> --request <file-or-issue-key>\n       factory daemon\n       factory resume <run-id>\n       factory gc";
+const USAGE = "usage: factory run --repo <git-ssh-url> --request <file-or-issue-key>\n       factory daemon\n       factory resume <run-id>\n       factory gc\n       factory bench draft --repo <git-ssh-url>\n       factory bench pilot\n       factory bench run --budget <usd>\n       factory bench status";
 
 async function main(): Promise<number> {
   const { positionals, values } = parseArgs({
@@ -17,12 +19,18 @@ async function main(): Promise<number> {
       "agent-run": { type: "string" },
       attempt: { type: "string" },
       "issue-id": { type: "string" },
+      budget: { type: "string" },
     },
   });
   loadDotEnv();
+  if (positionals[0] === "bench") return runBenchCommand(positionals[1], { repo: values.repo, budget: values.budget });
+  if (positionals[0] === "daemon" || positionals[0] === "run") warnIfBenchStale();
   if (positionals[0] === "daemon") return runDaemon(readFactoryEnv(process.env));
   if (positionals[0] === "gc") return runGc();
-  if (positionals[0] === "resume" && positionals[1]) return printResult(await resumeRun(readFactoryEnv(process.env), positionals[1]));
+  if (positionals[0] === "resume" && positionals[1]) {
+    const agentRun = values["agent-run"] ? agentRunFrom(values) : undefined;
+    return printResult(await resumeRun(readFactoryEnv(process.env), positionals[1], agentRun));
+  }
   if (positionals[0] !== "run" || !values.repo || !values.request) {
     console.error(USAGE);
     return 2;
@@ -36,7 +44,7 @@ async function main(): Promise<number> {
 
 function printResult(result: RunResult): number {
   console.log(JSON.stringify(result, null, 2));
-  return result.status === "merged" ? 0 : 1;
+  return result.status === "merged" || result.status === "parked" ? 0 : 1;
 }
 
 function runGc(): number {

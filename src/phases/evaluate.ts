@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { assertWithinBudget } from "../budget.ts";
 import { acceptanceIdsNotNamed, codeLinesChanged, filesOutsideTaskList, isTestFile, protectedPathChanges, testRemovals, type CodeCheck } from "../code-checks.ts";
 import { recordTurn, type RunContext, type Spec } from "../context.ts";
-import { buildReport, writeReport, type EvaluateReport, type ReviewerResult } from "../evaluate-report.ts";
+import { buildReport, loadReviews, saveReviews, writeReport, type EvaluateReport, type ReviewerResult } from "../evaluate-report.ts";
 import { GiveUpError } from "../errors.ts";
 import { extensionChecks } from "../extensions/call.ts";
-import { diffFiles, git, headSha, resetTo, type FileDiff } from "../git.ts";
+import { diffFiles, git, headSha, resetTo, restoringHead, type FileDiff } from "../git.ts";
 import type { HarnessEvent } from "../harness/harness.ts";
 import { CODE_REVIEWERS, FAILURE_TAIL_CHARS, REVIEW_DIFF_MAX_CHARS, REVIEWER_ATTEMPTS, REVIEWER_TIMEOUT_MS } from "../limits.ts";
 import { log, tail } from "../log.ts";
@@ -15,15 +15,21 @@ import { parseVerdict, type CheckVerdict } from "../review.ts";
 import { runCheckCommand } from "../suite.ts";
 import type { Task } from "../tasks.ts";
 import { bulletList, fillTemplate } from "../text.ts";
-import { syncWithMain } from "./merge.ts";
+import { syncWithMain } from "./rebase.ts";
 
-export async function evaluatePhase(context: RunContext, spec: Spec, tasks: Task[]): Promise<EvaluateReport> {
-  const base = syncWithMain(context);
+// A rerun after main moved starts from the main the branch was just rebased onto and keeps the earlier reviews unless a file in the diff changed.
+export interface EvaluateRerun {
+  base: string;
+  rerunReviewers: boolean;
+}
+
+export async function evaluatePhase(context: RunContext, spec: Spec, tasks: Task[], rerun?: EvaluateRerun): Promise<EvaluateReport> {
+  const base = rerun?.base ?? (await syncWithMain(context, spec));
   const diff = diffFiles(context.git, base);
   const codeLines = codeLinesChanged(diff, spec.path, context.config.test_globs);
   const codeChecks = [...diffChecks(context, spec, tasks, diff, codeLines), acceptanceCheck(context, tasks, diff), ...(await containerChecks(context)), ...(await extensionChecks(context))];
   const codeChecksPassed = codeChecks.every((check) => check.problems.length === 0);
-  const reviews = codeChecksPassed ? await runReviewers(context, spec, tasks, base, diff) : [];
+  const reviews = codeChecksPassed ? await reviewsFor(context, spec, tasks, base, diff, rerun?.rerunReviewers ?? true) : [];
   const report = buildReport(codeChecks, reviews);
   writeReport(context.dir, report);
   log(`evaluate: ${report.passed ? "passed" : `blocked\n${report.summary}`}`);
@@ -64,6 +70,14 @@ async function containerCheck(context: RunContext, stage: "lint" | "typecheck", 
   return { name: `${stage} green`, problems: output.ok ? [] : [`\`${command}\` failed:\n${tail(output.output, FAILURE_TAIL_CHARS)}`] };
 }
 
+async function reviewsFor(context: RunContext, spec: Spec, tasks: Task[], base: string, diff: FileDiff[], rerunReviewers: boolean): Promise<ReviewerResult[]> {
+  const kept = rerunReviewers ? undefined : loadReviews(context.dir);
+  if (kept) return kept;
+  const reviews = await runReviewers(context, spec, tasks, base, diff);
+  saveReviews(context.dir, reviews);
+  return reviews;
+}
+
 async function runReviewers(context: RunContext, spec: Spec, tasks: Task[], base: string, diff: FileDiff[]): Promise<ReviewerResult[]> {
   const ids = [...new Set(tasks.flatMap((task) => task.acceptance))];
   const prompt = reviewPrompt(context, spec, ids, base, diff);
@@ -72,7 +86,6 @@ async function runReviewers(context: RunContext, spec: Spec, tasks: Task[], base
   for (let reviewer = 1; reviewer <= CODE_REVIEWERS; reviewer += 1) {
     results.push(await runReviewer(context, prompt, ids, reviewer, head));
   }
-  if (headSha(context.git) !== head) throw new GiveUpError("evaluate", "a reviewer moved HEAD");
   return results;
 }
 
@@ -95,10 +108,12 @@ async function reviewAttempt(context: RunContext, prompt: string, ids: string[],
   const session = context.harnesses.codeReviewer.start({ worktree: context.worktree, pin, token: context.env.anthropicToken, roleFile: roleFilePath("code-reviewer") });
   const eventLog = join(context.dir, `evaluate-review-${reviewer}-${attempt}.jsonl`);
   const onEvent = (event: HarnessEvent) => appendFileSync(eventLog, `${JSON.stringify(event)}\n`);
-  const turn = await session.send(prompt, { timeoutMs: REVIEWER_TIMEOUT_MS, onEvent });
-  await session.close();
+  const turn = await restoringHead(context.git, head, async () => {
+    const reply = await session.send(prompt, { timeoutMs: REVIEWER_TIMEOUT_MS, onEvent });
+    await session.close();
+    return reply;
+  });
   recordTurn(context, { phase: "evaluate", role: `code-reviewer-${reviewer}`, pin, attempt }, turn);
-  resetTo(context.git, head, false);
   if (turn.status !== "ok") return { failure: `the session ${turn.status}: ${turn.detail ?? ""}` };
   try {
     return { checks: parseVerdict(turn.summary, ids, context.worktree) };

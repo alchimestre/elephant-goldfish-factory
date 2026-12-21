@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { KILL_GRACE_MS } from "./limits.ts";
 
 const STREAM_DRAIN_MS = 500;
@@ -49,6 +49,33 @@ export function onShutdown(hook: () => void): () => void {
 
 export function runShutdownHooks(): void {
   [...shutdownHooks].forEach((hook) => hook());
+}
+
+const PS_ENV = { LC_ALL: "C", PATH: process.env.PATH ?? "" };
+
+// When a process started, as `ps` prints it; with the pid it tells a process from a later one that reused the pid.
+export function processStartTime(pid: number): string | undefined {
+  try {
+    const started = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { env: PS_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return started || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function commandLineOf(pid: number): string | undefined {
+  try {
+    return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { env: PS_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// A leader that is gone leaves the group safe to signal: no new process can take a pid that a live group still uses.
+export function killRecordedGroup(pid: number, startedAt: string, signal: NodeJS.Signals): void {
+  const leaderStart = processStartTime(pid);
+  if (leaderStart !== undefined && leaderStart !== startedAt) return;
+  killGroup(pid, signal);
 }
 
 export function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {

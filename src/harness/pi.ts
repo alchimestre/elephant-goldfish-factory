@@ -69,6 +69,10 @@ function assistantMessage(event: HarnessEvent) {
   return { text, usage };
 }
 
+export function eventCostUsd(event: HarnessEvent): number {
+  return assistantMessage(event)?.usage.cost.total ?? 0;
+}
+
 export class PiHarness implements Harness {
   #layout: PiLayout;
 
@@ -100,6 +104,12 @@ class PiSession implements HarnessSession {
     let settled = false;
     let confined = false;
     let refused = false;
+    let turns = 0;
+    let stoppedBy: string | undefined;
+    const stop = (reason: string) => {
+      stoppedBy ??= reason;
+      this.#current?.kill();
+    };
     const onStderrLine = (line: string) => {
       if (line.includes(CONFINE_READY_MARKER)) confined = true;
     };
@@ -110,6 +120,7 @@ class PiSession implements HarnessSession {
         refused = true;
         this.#current?.kill();
       }
+      if (event.type === "turn_start" && options.maxTurns !== undefined && (turns += 1) > options.maxTurns) stop(`the session reached its limit of ${options.maxTurns} turns`);
       options.onEvent?.(event);
       if (event.type === "agent_settled") settled = event.aborted !== true;
       const message = assistantMessage(event);
@@ -118,14 +129,16 @@ class PiSession implements HarnessSession {
       totals.costUsd += message.usage.cost.total;
       totals.inputTokens += message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
       totals.outputTokens += message.usage.output;
+      if (options.maxCostUsd !== undefined && totals.costUsd >= options.maxCostUsd) stop("the session crossed the run budget");
     };
     const env = piSessionEnv({ home: homedir(), token: this.#spec.token, extraTools: (this.#layout.tools ?? []).map((tool) => tool.name) });
     this.#current = startProcess("pi", piArgs(this.#layout, this.#spec, prompt), { cwd: this.#spec.worktree, env, timeoutMs: options.timeoutMs, onStdoutLine, onStderrLine });
     const result = await this.#current.result;
-    const succeeded = result.code === 0 && settled && confined && !result.timedOut;
-    const status = result.timedOut ? "killed" : succeeded ? "ok" : "failed";
+    const killed = result.timedOut || stoppedBy !== undefined;
+    const succeeded = result.code === 0 && settled && confined && !killed;
+    const status = killed ? "killed" : succeeded ? "ok" : "failed";
     const refusal = confined ? "" : "the confine extension did not load, so the session was refused; ";
-    const detail = status === "ok" ? undefined : `${refusal}exit ${result.code ?? result.signal}, settled ${settled}: ${result.stderr.trim()}`;
+    const detail = status === "ok" ? undefined : `${stoppedBy ?? refusal}exit ${result.code ?? result.signal}, settled ${settled}: ${result.stderr.trim()}`;
     return { status, summary, ...totals, durationMs: result.durationMs, detail };
   }
 

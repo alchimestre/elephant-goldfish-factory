@@ -20,6 +20,8 @@ export interface HarnessEvent {
 
 export interface SendOptions {
   timeoutMs: number;
+  maxCostUsd?: number;
+  maxTurns?: number;
   onEvent?: (event: HarnessEvent) => void;
 }
 

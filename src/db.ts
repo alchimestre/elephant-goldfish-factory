@@ -211,7 +211,7 @@ export class FactoryDb {
     return row as StoredRun | undefined;
   }
 
-  runsWithStatus(status: "running" | "paused"): StoredRun[] {
+  runsWithStatus(status: "running" | "parked"): StoredRun[] {
     return this.#db.prepare(`${STORED_RUN_COLUMNS} FROM runs WHERE status = ? ORDER BY started_at, id`).all(status) as unknown as StoredRun[];
   }
 
@@ -221,8 +221,19 @@ export class FactoryDb {
 
   // Compare-and-set, so two resumers that both saw the old process dead, or the run paused, cannot both take the run over.
   takeOverRun(id: string, deadPid: number, newPid: number): boolean {
-    const result = this.#db.prepare("UPDATE runs SET pid = ?, status = 'running' WHERE id = ? AND pid = ? AND status IN ('running', 'paused')").run(newPid, id, deadPid);
+    const result = this.#db.prepare("UPDATE runs SET pid = ?, status = 'running' WHERE id = ? AND pid = ? AND status IN ('running', 'parked')").run(newPid, id, deadPid);
     return result.changes === 1;
+  }
+
+  transaction(body: () => void): void {
+    this.#db.exec("BEGIN");
+    try {
+      body();
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   getState(runId: string, key: string): string | undefined {

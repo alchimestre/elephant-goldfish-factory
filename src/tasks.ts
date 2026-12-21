@@ -7,7 +7,7 @@ const ACCEPTANCE_ID = /^AC-\d+$/;
 const ACCEPTANCE_ID_IN_TEXT = /\bAC-\d+\b/g;
 const JSON_FENCE = /```json\s*\n([\s\S]*?)```/g;
 
-const taskSchema = z.strictObject({
+export const taskSchema = z.strictObject({
   title: z.string().min(1),
   files: z.array(relativePath).min(1),
   acceptance: z.array(z.string().regex(ACCEPTANCE_ID)).min(1),
@@ -30,6 +30,8 @@ export interface TaskListContext {
   specAcceptanceIds: ReadonlySet<string>;
   testGlobs: readonly string[];
   protectedPaths: readonly string[];
+  // Rework tasks fix findings; they need not cover every acceptance check again.
+  skipCoverage?: boolean;
 }
 
 export function acceptanceIdsIn(specText: string): Set<string> {
@@ -55,7 +57,7 @@ export function parseTaskList(reply: string, context: TaskListContext): TaskList
   }
   const { tasks, diff_estimate_lines } = parsed.data;
   tasks.forEach((task, index) => checkTask(task, index + 1, context));
-  checkCoverage(tasks, context.specAcceptanceIds);
+  if (!context.skipCoverage) checkCoverage(tasks, context.specAcceptanceIds);
   return { tasks, diffEstimateLines: diff_estimate_lines };
 }
 

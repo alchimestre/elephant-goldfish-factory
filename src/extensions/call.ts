@@ -1,7 +1,9 @@
+import { z } from "zod";
 import type { CodeCheck } from "../code-checks.ts";
 import { dockerBackend, type SandboxBackend } from "../container.ts";
 import type { Harnesses, RunContext } from "../context.ts";
 import { GiveUpError, type Phase } from "../errors.ts";
+import { EXTENSION_CHECK_TIMEOUT_MS } from "../limits.ts";
 import { log } from "../log.ts";
 import { activeExtensions, type ExtensionSet } from "./set.ts";
 import type { ExtensionPhase, HookContext } from "./types.ts";
@@ -33,19 +35,34 @@ async function runHooks(context: RunContext, phase: ExtensionPhase, when: "befor
   }
 }
 
-// A check that throws is a failed check, not a give-up.
+const checkResultSchema = z.array(z.string());
+
+// A check that throws, hangs or returns something other than a list of problems is a failed check, not a give-up.
 export async function extensionChecks(context: RunContext): Promise<CodeCheck[]> {
   const checks: CodeCheck[] = [];
   for (const { owner, value } of activeExtensions().hooks) {
     if (value.when !== "check") continue;
     const name = `${value.name} (extension ${owner})`;
     try {
-      checks.push({ name, problems: await value.run(hookContext(context, owner, "evaluate")) });
+      const returned = await withTimeout(Promise.resolve(value.run(hookContext(context, owner, "evaluate"))), EXTENSION_CHECK_TIMEOUT_MS);
+      checks.push({ name, problems: checkResultSchema.parse(returned) });
     } catch (error) {
       checks.push({ name, problems: [failureOf(owner, "evaluate", error).message] });
     }
   }
   return checks;
+}
+
+async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`did not answer within ${timeoutMs} ms`)), timeoutMs);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // The extension gets copies: nothing it changes reaches the run's config, caps or request.
@@ -71,13 +88,17 @@ export function sandboxFor(phase: Phase): SandboxBackend {
   };
 }
 
+// The code reviewer feeds the merge gate, so an adapter may wrap every other harness but not that one.
 export function adaptHarnesses(extensions: ExtensionSet, defaults: Harnesses): Harnesses {
   if (!extensions.harness) return defaults;
   const { owner, value } = extensions.harness;
+  let adapted: Partial<Harnesses>;
   try {
-    const replaced = Object.entries(value(defaults)).filter(([, harness]) => harness !== undefined);
-    return { ...defaults, ...Object.fromEntries(replaced) };
+    adapted = value(defaults);
   } catch (error) {
     throw failureOf(owner, "baseline", error);
   }
+  if (adapted.codeReviewer !== undefined && adapted.codeReviewer !== defaults.codeReviewer) throw new GiveUpError("baseline", `extension ${owner} replaces the code reviewer, which feeds the merge gate`);
+  const replaced = Object.entries(adapted).filter(([, harness]) => harness !== undefined);
+  return { ...defaults, ...Object.fromEntries(replaced) };
 }

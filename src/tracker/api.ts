@@ -34,6 +34,12 @@ export interface TrackerEvent {
   [field: string]: unknown;
 }
 
+export interface IssueUpdate {
+  columnId?: number;
+  assigneeUserId?: string | null;
+  delegateUserId?: string | null;
+}
+
 export interface RunOutcome {
   status: "success" | "failed";
   output?: string;
@@ -80,6 +86,10 @@ export class TrackerApi {
 
   async editComment(commentId: number, body: string): Promise<void> {
     await this.#call("PATCH", `/comments/${commentId}`, { body });
+  }
+
+  async updateIssue(issueId: number, fields: IssueUpdate): Promise<void> {
+    await this.#call("PATCH", `/issues/${issueId}`, fields);
   }
 
   async #call(method: string, path: string, body?: unknown): Promise<unknown> {

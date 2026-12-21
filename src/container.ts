@@ -11,6 +11,7 @@ export interface CommandOutput {
   output: string;
   durationMs: number;
   timedOut: boolean;
+  exitCode?: number | null;
 }
 
 export interface ContainerJob {
@@ -31,7 +32,7 @@ const hostEnv = () => dockerCliEnv(process.env);
 
 async function docker(args: string[], timeoutMs: number, onTimeout?: () => void): Promise<CommandOutput> {
   const result = await startProcess("docker", args, { env: hostEnv(), timeoutMs, onTimeout }).result;
-  return { ok: result.code === 0 && !result.timedOut, output: result.stdout + result.stderr, durationMs: result.durationMs, timedOut: result.timedOut };
+  return { ok: result.code === 0 && !result.timedOut, output: result.stdout + result.stderr, durationMs: result.durationMs, timedOut: result.timedOut, exitCode: result.code };
 }
 
 export async function ensureImage(image: string): Promise<void> {

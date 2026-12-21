@@ -10,11 +10,15 @@ import { watchExtensions } from "./extensions/watch.ts";
 import { EXTENSIONS_DIR, REPO_ROOT } from "./paths.ts";
 import { startProcess } from "./process.ts";
 import { readRepositoryConfig } from "./repository.ts";
-import { resumeDeadRuns, resumeInProcess } from "./resume.ts";
+import { resumeDeadRuns, resumeInProcess, resumeParkedRuns } from "./resume.ts";
+import { parkedRunsFor } from "./run-state.ts";
 import { collectGarbage } from "./retention.ts";
 import { deployKeyPath } from "./run.ts";
+import { parkedIssueIds, parkedRuns, rejectCanceledSpecReviews } from "./spec-review.ts";
 import { TrackerApi, type ClaimedRun } from "./tracker/api.ts";
-import { CLAIM_POLL_INTERVAL_MS, PAUSE_POLL_INTERVAL_MS, RUN_PROCESS_TIMEOUT_MS } from "./tracker/constants.ts";
+import { CLAIM_BACKLOG_LIMIT, CLAIM_POLL_INTERVAL_MS, PARKED_POLL_INTERVAL_MS, PAUSE_POLL_INTERVAL_MS, RUN_PROCESS_TIMEOUT_MS } from "./tracker/constants.ts";
+import { ClaimBacklog } from "./tracker/queue.ts";
+import { projectKeyOf } from "./tracker/review.ts";
 
 const CLI_ENTRY = join(REPO_ROOT, "src", "cli.ts");
 const NO_USAGE = { inputTokens: 0, outputTokens: 0 };
@@ -27,10 +31,12 @@ const repositoryByProject = new Map<string, string>();
 export async function runDaemon(env: FactoryEnv): Promise<never> {
   if (!env.planUrl || !env.planAgentApiKey) throw new Error("PLAN_URL and PLAN_AGENT_API_KEY are needed to run the daemon (see .env.example)");
   const api = new TrackerApi(env.planUrl, env.planAgentApiKey);
-  await resumeDeadRuns(env);
   refreshRepositoryMap(env);
   watchExtensions(EXTENSIONS_DIR);
+  const backlog = new ClaimBacklog(api);
+  backlog.start();
   let lastGcAt = 0;
+  let lastParkedCheckAt = 0;
   let checkPauses = true;
   log("daemon: waiting for requests delegated to the factory user");
   for (;;) {
@@ -38,12 +44,18 @@ export async function runDaemon(env: FactoryEnv): Promise<never> {
       lastGcAt = Date.now();
       collectGarbageOf(env);
     }
+    await resumeDeadRuns(env);
+    await resumeParkedRuns(env);
     if (checkPauses && (await settlePausedRepositories(env)) !== "clear") {
       await sleep(PAUSE_POLL_INTERVAL_MS);
       continue;
     }
     checkPauses = false;
-    const claimed = await claimNext(api);
+    if (Date.now() - lastParkedCheckAt >= PARKED_POLL_INTERVAL_MS) {
+      lastParkedCheckAt = Date.now();
+      await rejectParkedSpecs(env);
+    }
+    const claimed = await claimNext(env, api, backlog);
     if (claimed) {
       await handleClaim(env, api, claimed);
       checkPauses = true;
@@ -57,7 +69,7 @@ export async function runDaemon(env: FactoryEnv): Promise<never> {
 async function settlePausedRepositories(env: FactoryEnv): Promise<PauseState> {
   const db = new FactoryDb(join(env.home, "factory.sqlite"));
   try {
-    const paused = db.runsWithStatus("paused");
+    const paused = parkedRunsFor(db, "repository_paused");
     let state: PauseState = "clear";
     for (const repoUrl of env.repos) {
       const repoState = await settleRepository(env, repoUrl, paused.filter((run) => run.repoUrl === repoUrl).map((run) => run.id));
@@ -71,8 +83,7 @@ async function settlePausedRepositories(env: FactoryEnv): Promise<PauseState> {
 
 async function settleRepository(env: FactoryEnv, repoUrl: string, pausedRunIds: string[]): Promise<PauseState> {
   const config = readConfig(env, repoUrl);
-  if (!config) return "clear";
-  if (config.paused) return "waiting";
+  if (!config || config.paused) return "waiting";
   const [oldest] = pausedRunIds;
   if (!oldest) return "clear";
   log(`resuming paused run ${oldest}`);
@@ -89,7 +100,29 @@ export function collectGarbageOf(env: FactoryEnv): string[] {
   }
 }
 
-async function claimNext(api: TrackerApi): Promise<ClaimedRun | null> {
+async function rejectParkedSpecs(env: FactoryEnv): Promise<void> {
+  try {
+    await rejectCanceledSpecReviews(env);
+  } catch (error) {
+    log(`checking parked spec reviews failed: ${(error as Error).message}`);
+  }
+}
+
+// Claims are handed out oldest first, so while a run is parked the daemon claims every waiting request to find the answer that goes first.
+async function claimNext(env: FactoryEnv, api: TrackerApi, backlog: ClaimBacklog): Promise<ClaimedRun | null> {
+  const parked = parkedIssueIds(env);
+  const drain = parked.size > 0;
+  if (drain || backlog.size === 0) {
+    do {
+      const claimed = await claimOne(api);
+      if (!claimed) break;
+      backlog.add(claimed);
+    } while (drain && backlog.size < CLAIM_BACKLOG_LIMIT);
+  }
+  return backlog.take(parked) ?? null;
+}
+
+async function claimOne(api: TrackerApi): Promise<ClaimedRun | null> {
   try {
     return await api.claim();
   } catch (error) {
@@ -114,11 +147,15 @@ async function handleClaim(env: FactoryEnv, api: TrackerApi, run: ClaimedRun): P
 async function superviseRunProcess(env: FactoryEnv, api: TrackerApi, run: ClaimedRun): Promise<string | undefined> {
   if (run.issueId === null || run.issueIdentifier === null) return "the agent run has no issue; the factory runs only delegated requests";
   const repoUrl = findRepository(env, projectKeyOf(run.issueIdentifier));
-  const result = await startProcess(process.execPath, runProcessArgs(repoUrl, run, run.issueId, run.issueIdentifier), {
+  const parkedRunId = parkedRunOf(env, run.issueId);
+  const args = parkedRunId ? resumeProcessArgs(parkedRunId, run, run.issueId) : runProcessArgs(repoUrl, run, run.issueId, run.issueIdentifier);
+  const result = await startProcess(process.execPath, args, {
     env: stringEnv(process.env),
     timeoutMs: RUN_PROCESS_TIMEOUT_MS,
     onStderrLine: (line) => console.error(line),
   }).result;
+  if ((await api.runStatus(run.id)) !== "running") return undefined;
+  await resumeDeadRuns(env);
   if ((await api.runStatus(run.id)) !== "running") return undefined;
   return `the run process ended (exit code ${result.code}) without ending the agent run:\n${tail(result.stderr, FAILURE_TAIL_CHARS)}`;
 }
@@ -134,8 +171,17 @@ function runProcessArgs(repoUrl: string, run: ClaimedRun, issueId: number, issue
   ];
 }
 
-function projectKeyOf(issueIdentifier: string): string {
-  return issueIdentifier.slice(0, issueIdentifier.lastIndexOf("-"));
+function resumeProcessArgs(runId: string, run: ClaimedRun, issueId: number): string[] {
+  return [CLI_ENTRY, "resume", runId, "--agent-run", String(run.id), "--attempt", String(run.attempts), "--issue-id", String(issueId)];
+}
+
+function parkedRunOf(env: FactoryEnv, issueId: number): string | undefined {
+  const db = new FactoryDb(join(env.home, "factory.sqlite"));
+  try {
+    return parkedRuns(db).find((run) => run.issueId === issueId)?.id;
+  } finally {
+    db.close();
+  }
 }
 
 function findRepository(env: FactoryEnv, projectKey: string): string {

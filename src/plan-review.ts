@@ -5,7 +5,7 @@ import { assertWithinBudget } from "./budget.ts";
 import { recordTurn, type Elephant, type RunContext, type Spec } from "./context.ts";
 import { decidePlanFinding, type PlanFinding } from "./decision-hooks.ts";
 import { GiveUpError } from "./errors.ts";
-import { headSha, resetTo } from "./git.ts";
+import { headSha, restoringHead } from "./git.ts";
 import type { HarnessEvent } from "./harness/harness.ts";
 import { REVIEWER_ATTEMPTS, REVIEWER_TIMEOUT_MS } from "./limits.ts";
 import { log } from "./log.ts";
@@ -61,13 +61,16 @@ async function reviewTaskList(context: RunContext, spec: Spec, tasks: Task[], ro
 
 async function reviewAttempt(context: RunContext, prompt: string, taskCount: number, round: number, attempt: number): Promise<{ findings: ReviewFinding[] } | { failure: string }> {
   const pin = context.models.plan_reviewer;
+  const head = headSha(context.git);
   const session = context.harnesses.planReviewer.start({ worktree: context.worktree, pin, token: context.env.anthropicToken, roleFile: roleFilePath("plan-reviewer") });
   const eventLog = join(context.dir, `plan-review-${round}-${attempt}.jsonl`);
   const onEvent = (event: HarnessEvent) => appendFileSync(eventLog, `${JSON.stringify(event)}\n`);
-  const turn = await session.send(prompt, { timeoutMs: REVIEWER_TIMEOUT_MS, onEvent });
-  await session.close();
+  const turn = await restoringHead(context.git, head, async () => {
+    const reply = await session.send(prompt, { timeoutMs: REVIEWER_TIMEOUT_MS, onEvent });
+    await session.close();
+    return reply;
+  });
   recordTurn(context, { phase: "plan", role: "plan-reviewer", pin, attempt }, turn);
-  resetTo(context.git, headSha(context.git), false);
   if (turn.status !== "ok") return { failure: `the session ${turn.status}: ${turn.detail ?? ""}` };
   try {
     return { findings: parseFindings(turn.summary, taskCount) };

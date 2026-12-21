@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { CONFIG_PATH, parseFactoryConfig } from "../src/config.ts";
 import { FactoryDb } from "../src/db.ts";
-import { PausedError } from "../src/errors.ts";
+import { GiveUpError, ParkedError } from "../src/errors.ts";
+import { parkedRunsFor, PARK_REASON_KEY } from "../src/run-state.ts";
 import { FAILURE_TAIL_CHARS } from "../src/limits.ts";
 import { assertMainGreen } from "../src/phases/baseline.ts";
 import { pauseRepository, readRepositoryConfig, withPausedFlag } from "../src/repository.ts";
@@ -53,10 +54,19 @@ function seedRemote(configText: string): string {
 test("a red suite pauses the repository with the tail of its output; a green one does not", () => {
   const output = `${"x".repeat(FAILURE_TAIL_CHARS)}the failing test`;
   assert.throws(
-    () => assertMainGreen({ ok: false, output }),
-    (error: unknown) => error instanceof PausedError && error.message.endsWith("the failing test") && !error.message.includes("x".repeat(FAILURE_TAIL_CHARS + 1)),
+    () => assertMainGreen({ ok: false, output, timedOut: false, exitCode: 1 }),
+    (error: unknown) => error instanceof ParkedError && error.reason === "repository_paused" && error.message.endsWith("the failing test") && !error.message.includes("x".repeat(FAILURE_TAIL_CHARS + 1)),
   );
-  assertMainGreen({ ok: true, output: "" });
+  assertMainGreen({ ok: true, output: "", timedOut: false, exitCode: 0 });
+});
+
+test("a container that did not run, ran out of memory or timed out gives the run up instead of pausing", () => {
+  for (const suite of [{ exitCode: 125, timedOut: false }, { exitCode: 137, timedOut: false }, { exitCode: null, timedOut: true }]) {
+    assert.throws(
+      () => assertMainGreen({ ok: false, output: "docker: error", ...suite }),
+      (error: unknown) => error instanceof GiveUpError && !(error instanceof ParkedError) && error.phase === "baseline",
+    );
+  }
 });
 
 test("the Needs human column is always required and Spec review only with the Align gate on", () => {
@@ -102,13 +112,15 @@ test("pausing commits paused: true to main once, and reading the config shows it
 test("a paused run is listed oldest first and resumes through the same take-over as a dead one, once", () => {
   const db = new FactoryDb(join(root, "factory.sqlite"));
   for (const id of ["run-a", "run-b", "run-c"]) db.createRun({ id, repoUrl: "repo-1", requestKey: id, requestTitle: id });
-  db.updateRun("run-a", { status: "paused" });
-  db.updateRun("run-b", { status: "paused" });
-  assert.deepEqual(db.runsWithStatus("paused").map((run) => run.id), ["run-a", "run-b"]);
+  for (const id of ["run-a", "run-b"]) {
+    db.updateRun(id, { status: "parked" });
+    db.setState(id, PARK_REASON_KEY, "repository_paused");
+  }
+  assert.deepEqual(parkedRunsFor(db, "repository_paused").map((run) => run.id), ["run-a", "run-b"]);
   const pausedPid = db.getRun("run-a")!.pid;
   assert.equal(db.takeOverRun("run-a", pausedPid, pausedPid + 1), true);
   assert.equal(db.takeOverRun("run-a", pausedPid, pausedPid + 2), false);
   assert.equal(db.getRun("run-a")!.status, "running");
-  assert.deepEqual(db.runsWithStatus("paused").map((run) => run.id), ["run-b"]);
+  assert.deepEqual(parkedRunsFor(db, "repository_paused").map((run) => run.id), ["run-b"]);
   db.close();
 });

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { StepRow } from "../db.ts";
 import type { FactoryEnv } from "../env.ts";
-import type { Phase } from "../errors.ts";
+import type { ParkReason, Phase } from "../errors.ts";
 import { log } from "../log.ts";
 import { memoryStore, type StateStore } from "../run-state.ts";
 import { TrackerApi, TrackerHttpError, type TrackerEvent } from "./api.ts";
@@ -11,6 +11,7 @@ import { EVALUATE_REPORT_FILE } from "../evaluate-report.ts";
 import { HEARTBEAT_INTERVAL_MS } from "./constants.ts";
 import { endEvents, messageEvents, runStartedEvent, stepEvents } from "./events.ts";
 import { endBody, evaluateReportBody, specBody, statusBody } from "./posts.ts";
+import { commentsSince } from "./review.ts";
 import { runOutcome, type RunEnd, type Usage } from "./run-end.ts";
 
 export class RunCanceledError extends Error {
@@ -27,7 +28,7 @@ export interface RunReporter {
   phase(phase: Phase): void;
   task(number: number, total: number): void;
   step(step: StepRow): void;
-  spec(path: string, text: string): void;
+  spec(path: string, text: string, round: number): void;
   finish(end: RunEnd): Promise<void>;
 }
 
@@ -58,24 +59,43 @@ export interface ReporterInit {
   state?: StateStore;
 }
 
-const STATUS_LABELS: Record<RunEnd["kind"], string> = {
+const STATUS_LABELS: Record<Exclude<RunEnd["kind"], "parked">, string> = {
   merged: "merged",
   gave_up: "gave up",
-  paused: "paused",
   crashed: "crashed",
   canceled: "canceled",
 };
 
+const PARK_LABELS: Record<ParkReason, string> = {
+  spec_review: "spec review",
+  usage_window: "parked",
+  repository_paused: "paused",
+};
+
+// Keyed by kind and by park, so a run that parks and later merges posts both.
+function endPostKey(end: RunEnd): string {
+  return end.kind === "parked" ? `${PARKED_KEY}_${end.ordinal}` : `${END_KEY}_${end.kind}`;
+}
+
+function statusLabel(end: RunEnd): string {
+  return end.kind === "parked" ? PARK_LABELS[end.reason] : STATUS_LABELS[end.kind];
+}
+
 // The tracker answers these to a heartbeat when the attempt is no longer the leased one.
-const LEASE_LOST_STATUSES = [404, 409, 410];
+export const LEASE_LOST_STATUSES = [404, 409, 410];
 const POSTED = "1";
+const PENDING = "pending";
 const STARTED_KEY = "tracker_started";
 const SPEC_KEY = "tracker_spec_posted";
+const PARKED_KEY = "tracker_parked_posted";
+const AGENT_RUN_KEY = "tracker_agent_run";
 const END_KEY = "tracker_end_posted";
 const STATUS_COMMENT_KEY = "tracker_status_comment";
 const EVENT_OFFSET_KEY = "tracker_event_offset";
 const ORDINAL_KEY = "tracker_ordinal";
 const REPORT_KEY = "tracker_last_report";
+const ENDED_AGENT_RUN_KEY = "tracker_ended_agent_run";
+const FIRST_FEED_ENTRY = 0;
 
 export class TrackerReporter implements RunReporter {
   readonly canceled: Promise<never>;
@@ -85,6 +105,7 @@ export class TrackerReporter implements RunReporter {
   #queue: Promise<void> = Promise.resolve();
   #heartbeat: NodeJS.Timeout | undefined;
   #silent = false;
+  #agentRunEnded: boolean;
   #canceled = false;
   #eventOffset: number;
   #ordinal: number;
@@ -100,6 +121,8 @@ export class TrackerReporter implements RunReporter {
   constructor(init: ReporterInit) {
     this.#init = init;
     this.#state = init.state ?? memoryStore();
+    this.#startAgentRun();
+    this.#agentRunEnded = this.#state.get(ENDED_AGENT_RUN_KEY) === String(init.agentRun.id);
     this.#eventOffset = Number(this.#state.get(EVENT_OFFSET_KEY) ?? 0);
     this.#ordinal = Number(this.#state.get(ORDINAL_KEY) ?? 0);
     const statusComment = this.#state.get(STATUS_COMMENT_KEY);
@@ -118,7 +141,7 @@ export class TrackerReporter implements RunReporter {
   start(): void {
     this.#enqueue(() => this.#announceStart());
     this.#enqueue(() => this.#updateStatus());
-    this.#heartbeat = setInterval(() => void this.#beat(), HEARTBEAT_INTERVAL_MS);
+    if (!this.#agentRunEnded) this.#heartbeat = setInterval(() => void this.#beat(), HEARTBEAT_INTERVAL_MS);
   }
 
   phase(phase: Phase): void {
@@ -138,25 +161,36 @@ export class TrackerReporter implements RunReporter {
     this.#costUsd += step.costUsd ?? 0;
     this.#usage.inputTokens += step.inputTokens ?? 0;
     this.#usage.outputTokens += step.outputTokens ?? 0;
-    if (step.role === "implementer") this.#attempts = step.attempt ?? 1;
+    if (step.role === "implementer" || step.role === "escalation") this.#attempts = step.attempt ?? 1;
     this.#enqueue(() => this.#send(stepEvents(this.#nextOrdinal(), step)));
     this.#enqueue(() => this.#updateStatus());
   }
 
-  spec(path: string, text: string): void {
-    this.#enqueue(() => this.#postOnce(SPEC_KEY, specBody(path, text)));
+  spec(path: string, text: string, round: number): void {
+    const key = round === 0 ? SPEC_KEY : `${SPEC_KEY}_${round}`;
+    this.#enqueue(() => this.#postOnce(key, specBody(path, text)));
   }
 
   async finish(end: RunEnd): Promise<void> {
     clearInterval(this.#heartbeat);
     if (end.kind === "canceled") return this.#finishCanceled(end);
-    this.#phase = STATUS_LABELS[end.kind];
+    this.#phase = statusLabel(end);
     this.#enqueue(() => this.#postEvaluateReport());
-    this.#enqueue(() => this.#postOnce(END_KEY, endBody(end, this.#endFacts())));
+    this.#enqueue(() => this.#postOnce(endPostKey(end), endBody(end, this.#endFacts())));
     this.#enqueue(() => this.#updateStatus());
     this.#enqueue(() => this.#send(endEvents(this.#nextId("end"), end)));
     await this.#queue;
     if (!this.#silent) await this.#postResult(end);
+  }
+
+  // A run resumed under a new agent run (after Spec review) starts that run's transcript afresh.
+  #startAgentRun(): void {
+    const id = String(this.#init.agentRun.id);
+    const recorded = this.#state.get(AGENT_RUN_KEY);
+    this.#state.set(AGENT_RUN_KEY, id);
+    if (recorded === undefined || recorded === id) return;
+    this.#state.set(EVENT_OFFSET_KEY, "0");
+    this.#state.set(STARTED_KEY, "");
   }
 
   async #finishCanceled(end: RunEnd): Promise<void> {
@@ -189,10 +223,22 @@ export class TrackerReporter implements RunReporter {
     this.#state.set(STARTED_KEY, POSTED);
   }
 
+  // The marker is pending while the post is in flight; a process that died then finds the comment, or its absence, on the issue.
   async #postOnce(key: string, body: string): Promise<void> {
-    if (this.#state.get(key)) return;
+    const recorded = this.#state.get(key);
+    if (recorded === POSTED) return;
+    if (recorded === PENDING && (await this.#alreadyPosted(body))) {
+      this.#state.set(key, POSTED);
+      return;
+    }
+    this.#state.set(key, PENDING);
     await this.#comment(body);
     this.#state.set(key, POSTED);
+  }
+
+  async #alreadyPosted(body: string): Promise<boolean> {
+    const comments = await commentsSince(this.#init.api, this.#init.agentRun.issueId, FIRST_FEED_ENTRY);
+    return comments.some((comment) => comment.trim() === body.trim());
   }
 
   #enqueue(task: () => Promise<unknown>): void {
@@ -223,7 +269,9 @@ export class TrackerReporter implements RunReporter {
     this.#rejectCanceled(new RunCanceledError());
   }
 
+  // The tracker refuses events, heartbeats and results on an ended agent run, so a run resumed under one only comments.
   async #send(events: TrackerEvent[]): Promise<void> {
+    if (this.#agentRunEnded) return;
     const { id, attempt } = this.#init.agentRun;
     const reply = await this.#init.api.postEvents(id, attempt, this.#eventOffset, events);
     this.#eventOffset = reply.nextOffset;
@@ -261,8 +309,10 @@ export class TrackerReporter implements RunReporter {
   }
 
   async #postResult(end: RunEnd): Promise<void> {
+    if (this.#agentRunEnded) return;
     try {
       await this.#init.api.postResult(this.#init.agentRun.id, this.#init.agentRun.attempt, runOutcome(end, this.#usage));
+      this.#state.set(ENDED_AGENT_RUN_KEY, String(this.#init.agentRun.id));
     } catch (error) {
       log(`posting the agent run result failed: ${(error as Error).message}`);
     }
@@ -291,20 +341,14 @@ export interface OpenReporterInput {
   runDir: string;
   branch: string;
   projectKey: string;
-  state: StateStore;
 }
 
-export async function openTrackerReporter(input: OpenReporterInput): Promise<TrackerReporter> {
+// The tracker lookups happen here and can fail; the reporter is built by the returned function, because building it records state.
+export async function prepareTrackerReporter(input: OpenReporterInput): Promise<(state: StateStore) => TrackerReporter> {
   const { planUrl, planApiKey, planAgentApiKey } = input.env;
   if (!planUrl || !planApiKey || !planAgentApiKey) throw new Error("PLAN_URL, PLAN_API_KEY and PLAN_AGENT_API_KEY are needed to report to the tracker");
   const mention = await requesterMention(new TrackerApi(planUrl, planApiKey), input.agentRun.issueId, input.projectKey);
-  return new TrackerReporter({
-    api: new TrackerApi(planUrl, planAgentApiKey),
-    agentRun: input.agentRun,
-    runId: input.runId,
-    runDir: input.runDir,
-    branch: input.branch,
-    requesterMention: mention,
-    state: input.state,
-  });
+  const api = new TrackerApi(planUrl, planAgentApiKey);
+  const { agentRun, runId, runDir, branch } = input;
+  return (state) => new TrackerReporter({ api, agentRun, runId, runDir, branch, requesterMention: mention, state });
 }

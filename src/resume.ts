@@ -3,16 +3,16 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { killRunContainers } from "./container.ts";
 import type { Elephant, RunBase, RunContext } from "./context.ts";
-import { FactoryDb } from "./db.ts";
+import { FactoryDb, type StoredRun } from "./db.ts";
 import { stringEnv, type FactoryEnv } from "./env.ts";
 import type { Phase } from "./errors.ts";
 import { git, headSha, resetTo } from "./git.ts";
 import { HERMES_HOME_DIR, stopGateway } from "./harness/hermes.ts";
-import { GATEWAY_EXIT_WAIT_MS, GATEWAY_POLL_MS } from "./limits.ts";
+import { DEAD_RUN_RETRY_MS, GATEWAY_EXIT_WAIT_MS, GATEWAY_POLL_MS } from "./limits.ts";
 import { log } from "./log.ts";
 import { REPO_ROOT } from "./paths.ts";
-import { killGroup, startProcess } from "./process.ts";
-import { deadRuns, isProcessAlive } from "./run-state.ts";
+import { killRecordedGroup, startProcess } from "./process.ts";
+import { deadRuns, isProcessAlive, PARKED_UNTIL_KEY, parkedRunsFor } from "./run-state.ts";
 import { installDependencies } from "./suite.ts";
 import { RUN_PROCESS_TIMEOUT_MS } from "./tracker/constants.ts";
 
@@ -22,8 +22,8 @@ const REBASE_DIRECTORIES = ["rebase-merge", "rebase-apply"];
 // A SIGKILLed run process leaves its sessions, the elephant's gateway and any run container working on the worktree.
 export async function stopLeftovers(base: RunBase): Promise<void> {
   for (const group of base.state.trackedProcessGroups()) {
-    killGroup(group, "SIGKILL");
-    base.state.forgetProcessGroup(group);
+    killRecordedGroup(group.pid, group.startedAt, "SIGKILL");
+    base.state.forgetProcessGroup(group.pid);
   }
   const gateway = stopGateway(join(base.dir, HERMES_HOME_DIR));
   if (gateway !== undefined) await waitForExit(gateway);
@@ -59,12 +59,34 @@ export function trackElephantTurns(base: RunBase, session: Elephant): Elephant {
   };
 }
 
-export async function resumeDeadRuns(env: FactoryEnv): Promise<void> {
+const lastResumeAttemptAt = new Map<string, number>();
+
+// Called on every daemon pass: a run whose resume failed is tried again only after a pause, so an outage does not loop.
+export async function resumeDeadRuns(env: FactoryEnv, now: number = Date.now()): Promise<void> {
   const db = new FactoryDb(join(env.home, "factory.sqlite"));
-  const dead = deadRuns(db.runsWithStatus("running"));
+  const dead = deadRuns(db, db.runsWithStatus("running")).filter((run) => now - (lastResumeAttemptAt.get(run.id) ?? -DEAD_RUN_RETRY_MS) >= DEAD_RUN_RETRY_MS);
   db.close();
   for (const run of dead) {
+    lastResumeAttemptAt.set(run.id, now);
     log(`resuming run ${run.id}: its run process ${run.pid} is dead`);
+    await resumeInProcess(run.id);
+  }
+}
+
+// Only a run parked for a usage window resumes by the clock; the other reasons wait on a person.
+export function dueParkedRuns(db: FactoryDb, now: number): StoredRun[] {
+  return parkedRunsFor(db, "usage_window").filter((run) => {
+    const until = db.getState(run.id, PARKED_UNTIL_KEY);
+    return until !== undefined && Date.parse(until) <= now;
+  });
+}
+
+export async function resumeParkedRuns(env: FactoryEnv, now: number = Date.now()): Promise<void> {
+  const db = new FactoryDb(join(env.home, "factory.sqlite"));
+  const due = dueParkedRuns(db, now);
+  db.close();
+  for (const run of due) {
+    log(`resuming run ${run.id}: its usage window has reset`);
     await resumeInProcess(run.id);
   }
 }

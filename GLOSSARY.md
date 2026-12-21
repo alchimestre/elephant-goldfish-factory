@@ -105,7 +105,7 @@ The `.factory/config.yaml` file in a target repository that holds every setting 
 _Avoid_: Repo settings, manifest
 
 **Paused**:
-The state of a target repository the factory starts no run on, set by the daemon when the baseline check finds main red.
+The state of a target repository the factory starts no run on, set when the baseline check finds main red.
 _Avoid_: Disabled, frozen
 
 **Factory user**:
@@ -121,7 +121,7 @@ The tracker column where a parked run's spec waits for human approval when the A
 _Avoid_: Approval queue, pending
 
 **Parked**:
-The state of a run waiting on Spec review: it holds no run slot, its clock is stopped and its elephant session is closed.
+The state of a run waiting on Spec review (`spec_review`), on an exhausted Anthropic usage window (`usage_window`) or on a Paused repository (`repository_paused`): it holds no run slot, its clock is stopped and its elephant session is closed. A usage-window run resumes by itself after the reset; a run parked for a Paused repository resumes once the repository is resumed.
 _Avoid_: Paused (that is a repository state), suspended
 
 **Run budget**:

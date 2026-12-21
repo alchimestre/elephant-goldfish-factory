@@ -9,9 +9,9 @@ import { capState, decide, parseChoice } from "../src/decide.ts";
 import { DECISION_POINTS } from "../src/decision-points.ts";
 import { FactoryDb } from "../src/db.ts";
 import { GiveUpError } from "../src/errors.ts";
-import { CHARS_PER_TOKEN, DECISION_STATE_MAX_TOKENS } from "../src/limits.ts";
+import { ESTIMATED_CHARS_PER_TOKEN, DECISION_STATE_MAX_TOKENS } from "../src/limits.ts";
 
-const MAX_STATE_CHARS = DECISION_STATE_MAX_TOKENS * CHARS_PER_TOKEN;
+const MAX_STATE_CHARS = DECISION_STATE_MAX_TOKENS * ESTIMATED_CHARS_PER_TOKEN;
 const CONFIDENT = 0.9;
 const BELOW_FLOOR = 0.5;
 const INPUT_TOKENS = 1000;

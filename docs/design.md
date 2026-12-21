@@ -261,7 +261,7 @@ Required tracker columns: Needs human; Spec review on repositories with the Alig
 | Session turn and wall-clock limits, per role | Set from the bench pilot |
 
 - Metering: the run budget is measured in the dollar cost each harness estimates at list price (Hermes's session store, Pi's `cost.total`) plus Jev's token counts priced from one table pinned in the factory repository. Neither harness enforces a budget, so the run process checks it after every goldfish turn and every elephant call and kills the session that crosses it.
-- Before each phase step the run process reads the subscription's usage windows (`hermes usage --provider anthropic --json`: `used_percent`, `resets_at`). An exhausted window, or a usage-limit error, parks the run until `resets_at`; it is not a give-up and its clock is stopped.
+- A usage-limit error from a session parks the run until the exhausted window's `resets_at`, read from `hermes usage --provider anthropic --json` (`used_percent`, `resets_at`); with no `resets_at` it parks for a fixed backoff. It is not a give-up and its clock is stopped. Reading a window never parks a run, because a window can read 100% while calls still succeed; the reading is only logged.
 - Give-up triggers: a cap spent with no option left, a diff cap breach (in Plan, after a task or at Evaluate), the run budget spent, the deadline passed, two harness crashes in a row on the same step, an unresolved rebase conflict, an extension throwing, a failed config or image check.
 
 ## State, resume and retention

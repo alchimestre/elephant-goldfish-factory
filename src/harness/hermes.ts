@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { hermesSessionEnv } from "../session-env.ts";
-import { onShutdown, startProcess, type ProcessHandle, type ProcessResult } from "../process.ts";
+import { commandLineOf, onShutdown, startProcess, type ProcessHandle, type ProcessResult } from "../process.ts";
 import { NO_USAGE, readSessionTotals, usageDelta, type UsageTotals } from "./hermes-usage.ts";
-import { GIT_LOCAL_TIMEOUT_MS } from "../limits.ts";
+import { GIT_LOCAL_TIMEOUT_MS, SPEND_POLL_MS } from "../limits.ts";
 import type { Harness, HarnessSession, SendOptions, SessionSpec, TurnResult } from "./harness.ts";
 
 const DENY_FOREIGN_PROCESS_INFO = "(deny process-info* (target others))";
@@ -54,11 +54,15 @@ const usageFileSchema = z.object({
 type UsageFile = z.infer<typeof usageFileSchema>;
 const pidFileSchema = z.object({ pid: z.number() });
 
+// The pid file outlives the gateway; a pid that now runs something else is left alone.
+const GATEWAY_COMMAND_MARK = "hermes";
+
 export function stopGateway(hermesHome: string): number | undefined {
   const pidFile = join(hermesHome, "gateway.pid");
   if (!existsSync(pidFile)) return undefined;
   try {
     const { pid } = pidFileSchema.parse(JSON.parse(readFileSync(pidFile, "utf8")));
+    if (!commandLineOf(pid)?.includes(GATEWAY_COMMAND_MARK)) return undefined;
     process.kill(pid, "SIGTERM");
     return pid;
   } catch {
@@ -133,11 +137,31 @@ class HermesSession implements HarnessSession {
       timeoutMs: options.timeoutMs,
       reapGroupOnExit: false,
     });
+    const endWatch = this.#watchSpend(options.maxCostUsd);
     const result = await this.#current.result;
+    const crossedBudget = endWatch();
     const usage = existsSync(usageFile) ? usageFileSchema.parse(JSON.parse(readFileSync(usageFile, "utf8"))) : undefined;
     this.#sessionId ??= usage?.session_id ?? undefined;
-    if (result.timedOut) await this.#discardInterruptedTurn();
-    return this.#turnResult(result, usage);
+    if (result.timedOut || crossedBudget) await this.#discardInterruptedTurn();
+    return this.#turnResult(result, usage, crossedBudget ? "the session crossed the run budget" : undefined);
+  }
+
+  // `hermes -z` reports nothing until it exits, so a turn's growing spend is read from the session store. Returns a function that stops the watch and says whether it killed the turn.
+  #watchSpend(maxCostUsd: number | undefined): () => boolean {
+    let crossed = false;
+    const timer =
+      maxCostUsd === undefined
+        ? undefined
+        : setInterval(() => {
+            const total = readSessionTotals(join(this.#hermesHome, "state.db"));
+            if (!total || usageDelta(total, this.#seen).costUsd < maxCostUsd) return;
+            crossed = true;
+            this.#current?.kill();
+          }, SPEND_POLL_MS);
+    return () => {
+      clearInterval(timer);
+      return crossed;
+    };
   }
 
   // A usage file covers only its own process (observed: a resumed turn's file is smaller than the first's), and a killed client writes none.
@@ -152,10 +176,11 @@ class HermesSession implements HarnessSession {
     return turn;
   }
 
-  #turnResult(result: ProcessResult, usage?: UsageFile): TurnResult {
-    const succeeded = result.code === 0 && usage?.completed === true && usage.failed !== true;
-    const status = result.timedOut ? "killed" : succeeded ? "ok" : "failed";
-    const detail = status === "ok" ? undefined : (usage?.failure ?? `exit ${result.code}: ${result.stderr.trim()}`);
+  #turnResult(result: ProcessResult, usage?: UsageFile, stoppedBy?: string): TurnResult {
+    const killed = result.timedOut || stoppedBy !== undefined;
+    const succeeded = result.code === 0 && usage?.completed === true && usage.failed !== true && !killed;
+    const status = killed ? "killed" : succeeded ? "ok" : "failed";
+    const detail = status === "ok" ? undefined : (stoppedBy ?? usage?.failure ?? `exit ${result.code}: ${result.stderr.trim()}`);
     return {
       status,
       summary: result.stdout.trim(),

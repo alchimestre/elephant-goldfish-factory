@@ -6,6 +6,7 @@ import { GiveUpError } from "../errors.ts";
 import type { PlanFinding } from "../decision-hooks.ts";
 import { ELEPHANT_TURN_TIMEOUT_MS, PLAN_REPLY_ATTEMPTS, PLAN_REVIEW_ROUNDS } from "../limits.ts";
 import { log } from "../log.ts";
+import { routeNote } from "../reroute.ts";
 import { blockingFindings, describeFindings } from "../plan-review.ts";
 import { loadRole } from "../roles.ts";
 import { parseTaskList, taskListSchema, type Task, type TaskList, type TaskListContext } from "../tasks.ts";
@@ -13,12 +14,17 @@ import { fillTemplate, JSON_INDENT } from "../text.ts";
 
 export const TASK_LIST_FILE = "tasks.json";
 
+export function readTaskFile(runDir: string): TaskList {
+  const { tasks, diff_estimate_lines } = taskListSchema.parse(JSON.parse(readFileSync(join(runDir, TASK_LIST_FILE), "utf8")));
+  return { tasks, diffEstimateLines: diff_estimate_lines };
+}
+
 export function readTaskList(runDir: string): Task[] {
-  return taskListSchema.parse(JSON.parse(readFileSync(join(runDir, TASK_LIST_FILE), "utf8"))).tasks;
+  return readTaskFile(runDir).tasks;
 }
 
 export async function planPhase(context: RunContext, elephant: Elephant, spec: Spec): Promise<Task[]> {
-  const draftPrompt = fillTemplate(loadRole("elephant-plan"), { test_globs: context.config.test_globs.join(", ") });
+  const draftPrompt = `${fillTemplate(loadRole("elephant-plan"), { test_globs: context.config.test_globs.join(", ") })}${routeNote(context)}`;
   let { tasks } = await requestTaskList(context, elephant, spec, draftPrompt);
   let blocking: PlanFinding[] = [];
   for (let round = 1; round <= PLAN_REVIEW_ROUNDS; round += 1) {
@@ -32,15 +38,17 @@ export async function planPhase(context: RunContext, elephant: Elephant, spec: S
   throw new GiveUpError("plan", `blocking review findings remain after ${PLAN_REVIEW_ROUNDS} reviews:\n${describeFindings(tasks, blocking)}`);
 }
 
-async function requestTaskList(context: RunContext, elephant: Elephant, spec: Spec, firstPrompt: string): Promise<TaskList> {
+// With `previous`, the reply holds rework tasks that are appended to the committed task list.
+export async function requestTaskList(context: RunContext, elephant: Elephant, spec: Spec, firstPrompt: string, previous?: TaskList): Promise<TaskList> {
+  const phase = previous ? "evaluate" : "plan";
   let prompt = firstPrompt;
   let lastProblem = "";
   for (let attempt = 1; attempt <= PLAN_REPLY_ATTEMPTS; attempt += 1) {
-    assertWithinBudget(context.db, context.id, context.config.run_budget_usd, "plan");
+    assertWithinBudget(context.db, context.id, context.config.run_budget_usd, phase);
     const turn = await elephant.send(prompt, { timeoutMs: ELEPHANT_TURN_TIMEOUT_MS });
-    recordTurn(context, { phase: "plan", role: "elephant", pin: context.models.elephant, attempt }, turn);
-    if (turn.status !== "ok") throw new GiveUpError("plan", `the elephant turn ${turn.status}: ${turn.detail ?? ""}`);
-    const parsed = tryParse(turn.summary, taskListContext(context, spec));
+    recordTurn(context, { phase, role: "elephant", pin: context.models.elephant, attempt }, turn);
+    if (turn.status !== "ok") throw new GiveUpError(phase, `the elephant turn ${turn.status}: ${turn.detail ?? ""}`);
+    const parsed = tryParse(turn.summary, { ...taskListContext(context, spec), skipCoverage: previous !== undefined });
     if ("problem" in parsed) {
       lastProblem = parsed.problem;
       log(`task list rejected: ${lastProblem}`);
@@ -48,10 +56,11 @@ async function requestTaskList(context: RunContext, elephant: Elephant, spec: Sp
       continue;
     }
     assertEstimateWithinCap(parsed.diffEstimateLines, context.config.diff_cap_lines);
-    writeFileSync(join(context.dir, TASK_LIST_FILE), JSON.stringify({ diff_estimate_lines: parsed.diffEstimateLines, tasks: parsed.tasks }, null, JSON_INDENT));
-    return parsed;
+    const written = previous ? { diffEstimateLines: previous.diffEstimateLines + parsed.diffEstimateLines, tasks: [...previous.tasks, ...parsed.tasks] } : parsed;
+    writeFileSync(join(context.dir, TASK_LIST_FILE), JSON.stringify({ diff_estimate_lines: written.diffEstimateLines, tasks: written.tasks }, null, JSON_INDENT));
+    return written;
   }
-  throw new GiveUpError("plan", `no valid task list after ${PLAN_REPLY_ATTEMPTS} replies: ${lastProblem}`);
+  throw new GiveUpError(phase, `no valid task list after ${PLAN_REPLY_ATTEMPTS} replies: ${lastProblem}`);
 }
 
 function tryParse(reply: string, context: TaskListContext): TaskList | { problem: string } {

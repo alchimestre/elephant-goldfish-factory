@@ -36,12 +36,16 @@ function startedRun(db: FactoryDb, id: string): RunState {
   return new RunState(db, id);
 }
 
-test("a run is dead only when its recorded process is gone", () => {
+test("a run is dead when its recorded process is gone or its pid now belongs to a later process", () => {
+  const db = openDb(tempDir());
   const exited = spawnSync(process.execPath, ["-e", ""]);
   assert.equal(isProcessAlive(process.pid), true);
   assert.equal(isProcessAlive(exited.pid), false);
-  const runs = [storedRun("alive", "running", process.pid), storedRun("dead", "running", exited.pid), storedRun("done", "merged", exited.pid)];
-  assert.deepEqual(deadRuns(runs).map((run) => run.id), ["dead"]);
+  for (const id of ["alive", "reused"]) startedRun(db, id).recordProcessStart();
+  db.setState("reused", "process_start", "Mon Jan  1 00:00:00 2001");
+  const runs = [storedRun("alive", "running", process.pid), storedRun("reused", "running", process.pid), storedRun("dead", "running", exited.pid), storedRun("done", "merged", exited.pid)];
+  assert.deepEqual(deadRuns(db, runs).map((run) => run.id), ["reused", "dead"]);
+  db.close();
 });
 
 test("a run takes over a dead process once", () => {
@@ -81,9 +85,10 @@ test("a recorded process group is listed until its process ends", () => {
   const state = startedRun(db, "run-1");
   const tracker = state.groupTracker();
   tracker.started(4242);
-  tracker.started(4343);
+  tracker.started(process.pid);
   tracker.ended(4242);
-  assert.deepEqual(state.trackedProcessGroups(), [4343]);
+  assert.deepEqual(state.trackedProcessGroups().map((group) => group.pid), [process.pid]);
+  assert.notEqual(state.trackedProcessGroups()[0]!.startedAt, "");
   db.close();
 });
 
