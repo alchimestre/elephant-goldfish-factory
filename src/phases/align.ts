@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { assertWithinBudget } from "../budget.ts";
 import { recordTurn, type Elephant, type RunContext, type Spec } from "../context.ts";
+import { decideAlignGo } from "../decision-hooks.ts";
 import { GiveUpError } from "../errors.ts";
 import { changedFilesSince, commitSnapshot, headSha } from "../git.ts";
 import { ELEPHANT_TURN_TIMEOUT_MS } from "../limits.ts";
@@ -25,7 +26,12 @@ export async function alignPhase(context: RunContext, elephant: Elephant): Promi
   if (turn.sessionId) context.db.updateRun(context.id, { elephantSessionId: turn.sessionId });
   if (turn.status !== "ok") throw new GiveUpError("align", `the elephant turn ${turn.status}: ${turn.detail ?? ""}`);
   if (turn.summary.startsWith(GIVE_UP_REPLY)) throw new GiveUpError("align", turn.summary);
-  return commitSpec(context, specPath);
+  const spec = commitSpec(context, specPath);
+  const decision = await decideAlignGo(context, elephant, readFileSync(join(context.worktree, specPath), "utf8"));
+  if (decision.choice !== "proceed") {
+    throw new GiveUpError("align", `the spec leaves a question open that changes what gets built (${decision.source} decision); the requester must answer it first`);
+  }
+  return spec;
 }
 
 function commitSpec(context: RunContext, specPath: string): Spec {

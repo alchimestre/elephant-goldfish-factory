@@ -117,7 +117,7 @@ async function designAndBuild(context: RunContext): Promise<Spec> {
     const [first] = tasks;
     if (tasks.length > 1) log(`the walking skeleton runs only the first of ${tasks.length} tasks`);
     enter(context, "implement");
-    await implementPhase(context, spec, first!);
+    await implementPhase(context, elephant, spec, first!);
     return spec;
   } finally {
     await elephant.close();

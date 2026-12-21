@@ -2,7 +2,8 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertWithinBudget } from "../budget.ts";
 import { allowedChanges, changesOutsideTask, testsNotChanged } from "../changes.ts";
-import { recordTurn, type RunContext, type Spec } from "../context.ts";
+import { recordTurn, type Elephant, type RunContext, type Spec } from "../context.ts";
+import { decideTaskFailure } from "../decision-hooks.ts";
 import { GiveUpError } from "../errors.ts";
 import { changedFilesSince, commitSnapshot, headSha, resetTo } from "../git.ts";
 import type { HarnessEvent } from "../harness/harness.ts";
@@ -15,7 +16,7 @@ import { bulletList, fillTemplate } from "../text.ts";
 
 type Attempt = { passed: true; changed: string[] } | { passed: false; feedback: string };
 
-export async function implementPhase(context: RunContext, spec: Spec, task: Task): Promise<void> {
+export async function implementPhase(context: RunContext, elephant: Elephant, spec: Spec, task: Task): Promise<void> {
   const base = headSha(context.git);
   let feedback = "";
   for (let attempt = 1; attempt <= IMPLEMENTER_ATTEMPTS; attempt += 1) {
@@ -28,9 +29,24 @@ export async function implementPhase(context: RunContext, spec: Spec, task: Task
     }
     log(`attempt ${attempt} failed: ${tail(outcome.feedback, FAILURE_TAIL_CHARS)}`);
     feedback = outcome.feedback;
+    if (attempt < IMPLEMENTER_ATTEMPTS) await routeAfterFailure(context, elephant, task, attempt, feedback);
     await cleanForNextAttempt(context, base);
   }
   throw new GiveUpError("implement", `the task failed ${IMPLEMENTER_ATTEMPTS} attempts:\n${feedback}`);
+}
+
+// Escalation, re-plan and re-align are not built yet, so any route but a retry gives the run up.
+async function routeAfterFailure(context: RunContext, elephant: Elephant, task: Task, attempt: number, feedback: string): Promise<void> {
+  const ladderPosition = `implementer attempt ${attempt} of ${IMPLEMENTER_ATTEMPTS}. Next on failure: implementer attempt ${attempt + 1}.`;
+  const decision = await decideTaskFailure(context, elephant, {
+    ladderPosition,
+    task,
+    failureTail: feedback,
+    options: ["continue", "re_plan", "re_align"],
+  });
+  if (decision.choice !== "continue") {
+    throw new GiveUpError("implement", `the failure routes to ${decision.choice} (${decision.source} decision), which this run cannot take yet:\n${feedback}`);
+  }
 }
 
 // Ignored files (installed dependencies) survive a plain reset, so a failed attempt's leftovers are removed and the install redone.

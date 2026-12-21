@@ -10,9 +10,15 @@ export const IMAGE_PULL_TIMEOUT_MS = 10 * MS_PER_MINUTE;
 export const GIT_NETWORK_TIMEOUT_MS = 2 * MS_PER_MINUTE;
 export const GIT_LOCAL_TIMEOUT_MS = 30 * MS_PER_SECOND;
 export const TRACKER_TIMEOUT_MS = 30 * MS_PER_SECOND;
+export const JEV_TIMEOUT_MS = MS_PER_MINUTE;
 
 export const IMPLEMENTER_ATTEMPTS = 2;
 export const PLAN_REPLY_ATTEMPTS = 2;
+export const ELEPHANT_CHOICE_ATTEMPTS = 2;
+
+export const JEV_CONFIDENCE_FLOOR = 0.7;
+export const DECISION_STATE_MAX_TOKENS = 16_000;
+export const ESTIMATED_CHARS_PER_TOKEN = 3;
 
 export const CONTAINER_PIDS_LIMIT = 512;
 export const CONTAINER_CPUS = "2";

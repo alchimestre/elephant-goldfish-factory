@@ -32,6 +32,22 @@ CREATE TABLE IF NOT EXISTS steps (
   detail TEXT,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS decisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  point TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  options TEXT NOT NULL,
+  jev_choice TEXT,
+  jev_confidence REAL,
+  jev_probabilities TEXT,
+  jev_error TEXT,
+  fallback INTEGER NOT NULL DEFAULT 0,
+  elephant_choice TEXT,
+  choice TEXT NOT NULL,
+  source TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `;
 
 export interface RunRow {
@@ -54,6 +70,21 @@ export interface StepRow {
   costUsd?: number;
   durationMs?: number;
   detail?: string;
+}
+
+export interface DecisionRow {
+  runId: string;
+  point: string;
+  phase: string;
+  options: readonly string[];
+  jevChoice?: string;
+  jevConfidence?: number;
+  jevProbabilities?: Record<string, number>;
+  jevError?: string;
+  fallback: boolean;
+  elephantChoice?: string;
+  choice: string;
+  source: string;
 }
 
 export type RunColumns = Partial<{
@@ -106,6 +137,18 @@ export class FactoryDb {
         step.runId, step.phase, step.role, step.model ?? null, step.effort ?? null, step.attempt ?? 1, step.status,
         step.inputTokens ?? 0, step.outputTokens ?? 0, step.costUsd ?? 0, step.durationMs ?? 0, step.detail ?? null,
         new Date().toISOString(),
+      );
+  }
+
+  recordDecision(row: DecisionRow): void {
+    this.#db
+      .prepare(
+        "INSERT INTO decisions (run_id, point, phase, options, jev_choice, jev_confidence, jev_probabilities, jev_error, fallback, elephant_choice, choice, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        row.runId, row.point, row.phase, JSON.stringify(row.options), row.jevChoice ?? null, row.jevConfidence ?? null,
+        row.jevProbabilities ? JSON.stringify(row.jevProbabilities) : null, row.jevError ?? null, row.fallback ? 1 : 0,
+        row.elephantChoice ?? null, row.choice, row.source, new Date().toISOString(),
       );
   }
 
