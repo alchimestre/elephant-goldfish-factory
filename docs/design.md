@@ -8,10 +8,10 @@ Terms follow [`GLOSSARY.md`](../GLOSSARY.md).
 
 ```mermaid
 flowchart LR
-  T[Tracker] -- assign to factory user --> D[Daemon]
+  T[Tracker] -- delegate to factory user --> D[Daemon]
   D -- one at a time --> R[Run process]
-  R --> E[Elephant: Freehand ACP session]
-  R --> G[Goldfish: freehand -p processes]
+  R --> E[Elephant: resumed Hermes session]
+  R --> G[Goldfish: pi -p processes]
   R --> J[Jev]
   R --> S[(factory.sqlite)]
   E --> W[Run worktree]
@@ -24,15 +24,15 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| Daemon | Long-lived process. Claims requests from the tracker, starts one run process at a time, watches and type-checks extensions. |
+| Daemon | Long-lived local process on the factory machine, started by the operator. Claims requests from the tracker, starts one run process at a time, watches and type-checks extensions. |
 | Run process | Child process executing one run with the extensions loaded at its start. Owns run state, metering and every tracker post. |
-| Elephant | One Freehand ACP session per run: Align, Plan, rework tasks, Jev fallback, elephant memory. Never writes code. |
+| Elephant | One Hermes session per run, continued with `--resume`: Align, Plan, rework tasks, Jev fallback, elephant memory. Never writes code. |
 | Implementer | Goldfish that completes one task. |
 | Plan reviewer, code reviewer | Goldfish that review a task list or a finished change. |
 | Jev | Answers the run's decision points. Never decides a merge. |
 | Run container | Docker container that runs tests, lint and type-check with no network. |
 
-v1 runs one run at a time and one task at a time.
+v1 runs one run at a time and one task at a time. The factory repository and target repositories are hosted on GitHub.
 
 ## Run lifecycle
 
@@ -116,26 +116,28 @@ See [Evaluate and merge](#evaluate-and-merge).
 
 | Role | Model | Effort | Harness | Session |
 |---|---|---|---|---|
-| Elephant | Opus 5.5 | high | Freehand, ACP | One per run; closed when parked, restored with `session/load` |
-| Implementer | Haiku 5.5 until the goldfish bench reports | low | Freehand, `freehand -p --json` | One process per attempt |
-| Plan reviewer | Haiku 5.5 until the goldfish bench reports | low | Freehand, `freehand -p --json` | One process per review |
-| Code reviewer | Haiku 5.5 until the goldfish bench reports | low | Freehand, `freehand -p --json` | Three per Evaluate |
-| Escalation | Sonnet 5.5 | low | Freehand, `freehand -p --json` | One attempt per task |
+| Elephant | Opus 5.5 | high | Hermes Agent | One per run, one `hermes -z --resume <session-id>` call per phase step; nothing held open while parked |
+| Implementer | Haiku 5.5 until the goldfish bench reports | low | Pi | One process per attempt |
+| Plan reviewer | Haiku 5.5 until the goldfish bench reports | low | Pi | One process per review |
+| Code reviewer | Haiku 5.5 until the goldfish bench reports | low | Pi | Three per Evaluate |
+| Escalation | Sonnet 5.5 | low | Pi | One attempt per task |
 
+- Both harnesses use the operator's Claude subscription over OAuth through one long-lived factory token from `claude setup-token`; the factory holds no Anthropic API key. Hermes takes it as `ANTHROPIC_TOKEN`, Pi as `ANTHROPIC_OAUTH_TOKEN`.
 - Exact model IDs and efforts live in one `models.yaml` in the factory repository. Changing it reruns the goldfish bench.
-- Every harness sits behind one interface: start a session, send a prompt, stream events, read the result (status, summary, cost), kill. Adapters: Freehand, and Claude Code headless as a bench candidate. Both use the same Anthropic API key.
-- Freehand is installed with `uv tool install freehand-ai==<version>`, pinned in the factory repository.
-- Each role has its own `FREEHAND_HOME` with its own `AGENTS.md` and `config.json`:
+- Every harness sits behind one interface: start a session, send a prompt, stream events, read the result (status, summary, cost), kill. v1 has two adapters, each pinned in the factory repository: Hermes Agent for the elephant and Pi (`pi -p --mode json`) for goldfish.
+- Hermes needs the `anthropic` Python SDK, pinned at 0.87.0 and supplied through `PYTHONPATH`; its Homebrew build does not ship it.
+- Role sessions never load the operator's configuration:
 
-| `config.json` key | Value |
-|---|---|
-| `max_turns` | Per role |
-| `max_cost_usd` | Remaining run budget, written before each session starts |
-| `shell_environment_policy` | `{"ignore_default_excludes": false}`, so `*KEY*`, `*SECRET*` and `*TOKEN*` variables stay out of model commands |
-| `hooks.pre_bash` | Allowlist: blocks network tools, `git push` and remote changes, paths outside the worktree and the repository's own test command |
-| `projects` | The run worktree marked trusted, so the target repository's `AGENTS.md` loads |
+| Setting | Elephant on Hermes | Goldfish on Pi |
+|---|---|---|
+| Model and effort | `-m`, `--reasoning` from `models.yaml` | `--model` (always passed: Pi's default is not the pinned model), `--thinking` |
+| Configuration | A fresh `HERMES_HOME` per run, an empty `HOME`, `--safe-mode` | A factory `--agent-dir` holding no `AGENTS.md`, `APPEND_SYSTEM.md`, skills, extensions or trust settings; `--no-session --no-approve --no-extensions --no-skills --no-prompt-templates --no-mcp --no-themes` |
+| Role instructions | A role preamble in the prompt | `--append-system-prompt <role file>`; the worktree's `AGENTS.md` loads from the working directory |
+| Tools | `-t file` (read, search, write, patch; no shell), writes limited by `HERMES_WRITE_SAFE_ROOT` to the run worktree | The factory `confine` extension, see [Execution and sandbox](#execution-and-sandbox) |
+| Turn limit | Per role, counted by the run process | None in Pi: the run process counts `turn_start` events, sends SIGTERM at the limit and treats a stream without `agent_settled` as failed |
+| Cost | `estimated_cost_usd` in the session store | `cost.total` in the JSON events |
 
-The run process kills any session that passes its wall-clock deadline.
+- The run process kills any session that passes its wall-clock deadline. After a killed elephant turn, it runs `hermes sessions discard <session-id>` before resuming.
 
 ### Goldfish bench
 
@@ -143,26 +145,28 @@ The goldfish bench picks the model, effort and harness for implementers and, sep
 
 | | Implementers | Reviewers |
 |---|---|---|
-| Candidates | Haiku 5.5 at low, medium and high, on Freehand and on Claude Code headless; Sonnet 5.5 low on Freehand as reference | Same |
+| Candidates | Haiku 5.5 at low, medium and high; Sonnet 5.5 low as reference; all on Pi | Same |
 | Bench task set | About 20 fixture-repository tasks with hidden tests | About 15 task lists with seeded defects plus 5 clean ones; about 15 changes with seeded defects |
 | Winner | Lowest cost per passed task within 10 points of the reference's pass rate | Plan review: cheapest catching at least 80% of seeded defects and flagging at most 1 in 5 clean task lists. Code review, scored as a trio: at most 5% of seeded defects missed, at most 15% of clean changes blocked; otherwise reviewers move up a model tier |
 
 - A pilot runs first: 3 tasks, 1 repetition per configuration, each task run capped at $1. Its measured cost per task run sets the bench budget, which the operator approves.
 - The full bench runs 3 repetitions per configuration, with the budget split evenly across configurations. A configuration that spends its share stops and is marked over budget.
 - The elephant drafts the bench task set; the operator approves it once; it is frozen and versioned in the factory repository.
-- The bench reruns whenever `models.yaml` or the Freehand pin changes.
+- The bench reruns whenever `models.yaml` or the Pi pin changes.
 
 ## Execution and sandbox
 
-- Freehand sessions run on the factory machine under the operator's account, confined by the `pre_bash` allowlist. Freehand has no sandbox of its own.
-- Each session starts with a minimal environment: `PATH`, `FREEHAND_HOME` and the Anthropic API key. The tracker key, the Jev key, the deploy key and the SSH agent socket are never passed.
-- The run worktree's remote is read-only. The deploy key is loaded only by the run process and the daemon, when they push.
+- Sessions run on the factory machine under the operator's account. Each starts from `env -i` with only `PATH`, `HOME`, the factory token, a fixed git identity, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`. The tracker key, the Jev key, the deploy key and the SSH agent socket are never passed.
+- The run worktree is a standalone `git clone --no-hardlinks`, never a linked `git worktree`: a linked worktree lets a command move the target repository's refs. Its remote is read-only. The deploy key is loaded only by the run process and the daemon, when they push.
+- Goldfish confinement is the factory's Pi extension `confine`, loaded with `-e`. It replaces the `bash` tool with one that runs each command in Anthropic's sandbox-runtime, pinned: writes only inside the run worktree, reads under `$HOME` and `/tmp` denied, no network, `.git/config` and `.git/hooks` read-only, other processes' information denied, the environment reduced to an allowlist. Its `tool_call` handler blocks file tools whose real path leaves the run worktree and denies every other tool.
+- The elephant's Hermes process runs under `sandbox-exec` with the operator's home unreadable and other processes' information denied; Hermes confines writes but not reads.
+- Without the process-information deny, a sandboxed command can read the token from other processes' environments; the factory refuses to start a session when the deny is missing.
 - No session writes outside the run worktree: the run process writes the task list and the elephant memory files from the elephant's replies.
 - Tests, lint and type-check run in a Docker container per run: all capabilities dropped, pids, CPU and memory caps, no network, the run worktree as the only mount.
 - Dependencies install with the repository's `install_command` in a separate container step with open network access and the run worktree as the only mount, at run start and again when a file in `manifest_paths` changes. The run container never has network.
 - `factory test`, `factory lint` and `factory typecheck` are on every goldfish's PATH; each runs the target repository's declared command in the container and prints the output.
 - A file in `lockfile_paths` rewritten by that install is allowed when the task lists the manifest.
-- The Anthropic API key sits in each Freehand session's environment and is scrubbed from the commands the model runs.
+- Harness processes reach Anthropic directly; only the commands models run are cut off from the network.
 
 ## Decision points
 
@@ -179,6 +183,7 @@ Jev answers four closed questions.
 - A spent cap removes its option. One option left is taken without asking Jev; none left means give-up.
 - Task failure follows a fixed ladder: implementer, implementer, escalation, re-plan. Jev may only skip forward.
 - Below a confidence of 0.7, or when Jev is unreachable, the elephant answers the same question with the same options. Both answers are recorded.
+- Option descriptions must not contradict each other or the input; Jev is unreliable on contradictory criteria and can answer ambiguous states with high confidence.
 
 ## Evaluate and merge
 
@@ -211,10 +216,10 @@ The factory is an external AI agent in the tracker with its own factory user.
 
 | Action | Effect |
 |---|---|
-| Assign an issue to the factory user | Queues a run; the daemon claims it, and the run process keeps its lease alive with heartbeats |
+| Delegate an issue to the factory user (the tracker's delegate field) | Queues a run after the agent's delegation delay (120 seconds by default); the daemon claims it, and the run process keeps its 300-second lease alive with a heartbeat every 60 seconds |
 | Cancel the agent run in the tracker | The next heartbeat reply ends the run; the issue stays where it is |
-| Assign back to the factory user with no new comment, from Spec review | Approves the spec |
-| Assign back with a comment, or after pushing a spec edit | Requests a revision |
+| Delegate back to the factory user with no new comment, from Spec review | Approves the spec |
+| Delegate back with a comment, or after pushing a spec edit | Requests a revision |
 | Move to Canceled from Spec review | Rejects the spec and ends the run; the issue stays Canceled |
 
 - Waiting requests run oldest first; an approved parked run goes before new requests.
@@ -222,20 +227,20 @@ The factory is an external AI agent in the tracker with its own factory user.
 - Spec review allows 3 revision rounds, then give-up, with no time limit. Any later change to an approved spec returns to Spec review.
 - A parked run ends its tracker agent run as success, awaiting review.
 - Tracker project members are trusted to file requests.
-- Fallback intake, if the agent-run spike fails: a Factory column the daemon polls every 60 seconds.
+- Assigning an issue queues no run; only delegation does.
 
 What a run writes to the tracker:
 
 | Post | Content |
 |---|---|
-| Agent run events | Run, message and tool-call events as the issue's transcript; result with usage, for the tracker's cost dashboard |
+| Agent run events | Run, message and tool-call events as the issue's transcript; result with input and output tokens (the tracker does not store cost) |
 | Status comment, edited in place | Phase, task n of m, attempts, spend, branch |
 | Spec | The spec, at Align |
 | Evaluate report | See [Evaluate and merge](#evaluate-and-merge) |
 | Merge or give-up post | Give-up: phase reached, trigger, questions, branch, spend, and the Evaluate report when one exists. Mentions the requester. |
 | Pause post | The failing baseline output, on the issue of the run that found main red. Mentions the requester. |
 
-Required tracker columns: Needs human; Spec review on repositories with the Align gate on; Factory when fallback intake is used.
+Required tracker columns: Needs human; Spec review on repositories with the Align gate on.
 
 ## Caps, budgets and give-up
 
@@ -255,7 +260,8 @@ Required tracker columns: Needs human; Spec review on repositories with the Alig
 | Jev confidence floor | 0.7 |
 | Session turn and wall-clock limits, per role | Set from the bench pilot |
 
-- Metering: the run process sums each session's reported usage and Jev's token counts, priced from one table pinned in the factory repository. Before each session starts, its `max_cost_usd` is set to the remaining budget. The elephant session spans the run, so the run process also checks the budget after every elephant turn and every goldfish session.
+- Metering: the run budget is measured in the dollar cost each harness estimates at list price (Hermes's session store, Pi's `cost.total`) plus Jev's token counts priced from one table pinned in the factory repository. Neither harness enforces a budget, so the run process checks it after every goldfish turn and every elephant call and kills the session that crosses it.
+- Before each phase step the run process reads the subscription's usage windows (`hermes usage --provider anthropic --json`: `used_percent`, `resets_at`). An exhausted window, or a usage-limit error, parks the run until `resets_at`; it is not a give-up and its clock is stopped.
 - Give-up triggers: a cap spent with no option left, a diff cap breach (in Plan, after a task or at Evaluate), the run budget spent, the deadline passed, two harness crashes in a row on the same step, an unresolved rebase conflict, an extension throwing, a failed config or image check.
 
 ## State, resume and retention
@@ -265,12 +271,14 @@ $FACTORY_HOME/
   factory.sqlite
   runs/<run-id>/        task list, reports, worktree
   repos/<repo>/         clone, lessons.md, codebase-map.md
-  freehand/<role>/      FREEHAND_HOME per role
+  roles/<role>/         instructions per role
+  hermes/               HERMES_HOME of the current run's elephant
+  pi-agent/             Pi agent directory for goldfish
 ```
 
 - `factory.sqlite` (built-in `node:sqlite`) holds the queue, runs, steps, attempts, cap counters, session IDs and spend.
 - One row per step: each session's role, model, effort, tokens, cost, duration and exit status; each Jev decision's options, probabilities, confidence and fallback; each `factory test` result. The run's history is rebuilt from these rows.
-- State is written after each step. A dead run process or daemon resumes from the last completed step; the elephant is restored with ACP `session/load`; an interrupted session's uncommitted changes are discarded.
+- State is written after each step. A dead run process or daemon resumes from the last completed step; the elephant continues with `hermes -z --resume <session-id>` after `hermes sessions discard` for a turn cut off by the kill; an interrupted session's uncommitted changes are discarded.
 - Before a push, a merge or a tracker post, the run process checks whether it already happened.
 - Each run row holds its run process ID. The daemon resumes a run only after checking that process is dead.
 - Session directories and worktrees are deleted 7 days after the run ends; a parked run keeps its own. Database rows and tracker posts are kept.
@@ -348,33 +356,33 @@ paused: false
 
 | Exposure | Control | Accepted risk |
 |---|---|---|
-| Model-run bash on the factory machine | `pre_bash` allowlist per role; minimal session environment | Commands run under the operator's account, with the operator's files and keys on disk in reach |
+| Model-run commands on the factory machine | Goldfish bash in sandbox-runtime; elephant without a shell, under `sandbox-exec`; `env -i` session environment | The harness processes run under the operator's account; a harness bug outside the sandboxed commands reaches the operator's files |
 | Push to main | Deploy key held by the run process and the daemon only; read-only worktree remote; `git push` blocked in sessions | A session that reads a key file on disk can still push |
 | Dependency install | Separate step with only the worktree mounted; Evaluate's file check blocks changes outside the task list | An install script has open network access and can send the repository's source anywhere |
-| Anthropic API key | Scrubbed from model commands by `shell_environment_policy` | The key is in each session's environment |
+| Claude subscription token | Passed only to harness processes; sandboxed commands cannot read other processes' environments, the operator's home or the Keychain | Runs spend from the operator's own usage windows. The subscription is used through third-party harnesses, which Anthropic's terms may not allow |
 | Target repository extensions | `.factory/` protected from runs; fixed core | An extension runs with factory privileges in every slot |
 | Unreviewed merge | Fixed merge gate; fast-forward only; baseline check pauses a red repository | A defect the gate misses reaches main |
 | Request text | Filed only by tracker project members | Request text reaches agents and elephant memory |
 
 ## Spikes
 
-Each spike verifies a claim the design builds on before the slice that needs it. A failed spike takes its fallback.
+Each spike verifies a claim the design builds on before the slice that needs it.
 
-| Claim | Needed by | Fallback |
+| Claim | Needed by | Result |
 |---|---|---|
-| A tracker agent run triggered by assignment can be claimed, leased across the whole run, cancelled, and triggered again after a parked run ends | Intake, approval | Factory column polled every 60 seconds; approval by moving the issue back to it |
-| A model command cannot read the API key from the parent Freehand process | Security model | An egress proxy holds the key; Freehand's `api_base` points at it |
-| ACP `session/load` restores a closed elephant session after the run process restarts | Resume, Spec review | A fresh elephant session reads the spec, task list and run state |
-| Freehand sessions with separate `FREEHAND_HOME` directories run safely side by side | Implement, Evaluate | One session at a time |
-| Freehand's file tools and `pre_bash` hook keep a session inside the run worktree and block `git push` | Security model | Sessions run in a container with the run worktree as the only mount |
-| Jev returns a choice with probabilities and a confidence for 2 to 4 options on a 16k-token input | Decision points | The elephant answers every decision point |
-| Haiku 5.5 on Freehand passes the goldfish bench | Model pins | The bench winner: Claude Code headless or Sonnet 5.5 |
-| Starting values (budgets, caps, diff cap, bench thresholds, Jev floor) fit real runs | Caps and budgets | Revised after the first 10 real runs |
+| A tracker agent run triggered by delegation can be claimed, leased across the whole run, cancelled, and triggered again after a parked run ends | Intake, approval | Verified, except a lease held for 2 hours |
+| A model command cannot read the factory token or the operator's credentials | Security model | Verified with the process-information deny and the read denies in place |
+| `hermes -z --resume <session-id>` in a new process restores the elephant session, including after a kill | Resume, Spec review | Verified; a turn cut off by a killed gateway needs `hermes sessions discard` first |
+| Role sessions ignore the operator's Hermes and Pi configuration and run side by side with their own instructions | Implement, Evaluate | Verified; Pi prompt templates and MCP isolation not exercised |
+| The `confine` extension keeps a Pi session inside a standalone clone and blocks `git push` | Security model | Verified: 63 bash and 15 file-tool escapes blocked |
+| Jev returns a choice with probabilities and a confidence for 2 to 4 options on a 16k-token input | Decision points | Verified on 69 calls; 39 of 42 clear cases right, the miss fell under the 0.7 floor |
+| Haiku 5.5 passes the goldfish bench | Model pins | Open; fallback: the bench winner, Haiku at a higher effort or Sonnet 5.5 |
+| Starting values (budgets, caps, diff cap, bench thresholds, Jev floor) fit real runs | Caps and budgets | Open; revised after the first 10 real runs |
 
 ## Build order
 
 1. Spikes, as above.
-2. Walking skeleton on the TypeScript fixture repository: one request, one task, one implementer under session confinement (minimal environment, `pre_bash` allowlist, read-only remote), the full suite in the run container, a fast-forward merge. No Jev, no reviewers, no extensions.
+2. Walking skeleton on the TypeScript fixture repository: one request, one task, one implementer on Pi under the `confine` extension in a standalone clone with a read-only remote, the full suite in the run container, a fast-forward merge. No Jev, no reviewers, no factory extensions.
 3. Vertical slices, one per build issue:
    - plan review;
    - Evaluate code checks and code reviewers;

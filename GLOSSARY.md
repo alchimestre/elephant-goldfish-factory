@@ -45,7 +45,7 @@ The child process that executes one run with the extensions loaded at its start.
 _Avoid_: Worker, job
 
 **Factory machine**:
-The computer the daemon, run processes and Freehand sessions run on.
+The computer the daemon, run processes and harness sessions run on.
 _Avoid_: Host, server
 
 **Operator**:
@@ -109,15 +109,15 @@ The state of a target repository the factory starts no run on, set by the daemon
 _Avoid_: Disabled, frozen
 
 **Factory user**:
-The factory's tracker agent user; assigning a request to it starts a run, and each run shows on the issue as an agent run.
-_Avoid_: Bot, Factory column (fallback intake only)
+The factory's tracker agent user; delegating a request to it starts a run, and each run shows on the issue as an agent run.
+_Avoid_: Bot
 
 **Baseline check**:
 The test run on a target repository's latest main before a run starts.
 _Avoid_: Pre-flight, smoke test
 
 **Spec review**:
-The tracker column where a parked run's spec waits for human approval when the Align gate is on; assigning the factory user back approves it.
+The tracker column where a parked run's spec waits for human approval when the Align gate is on; delegating it back to the factory user approves it.
 _Avoid_: Approval queue, pending
 
 **Parked**:
