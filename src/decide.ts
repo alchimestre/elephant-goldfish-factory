@@ -2,17 +2,18 @@ import { assertWithinBudget } from "./budget.ts";
 import { recordTurn, type Elephant, type RunContext } from "./context.ts";
 import { DECISION_POINTS, optionsOf, type DecisionPointId, type OptionOf } from "./decision-points.ts";
 import { GiveUpError, type Phase } from "./errors.ts";
+import { activeExtensions } from "./extensions/set.ts";
 import { askJev, JEV_MODEL, JevError, type JevAnswer, type JevQuestion } from "./jev.ts";
 import {
   DECISION_STATE_MAX_TOKENS,
   ELEPHANT_CHOICE_ATTEMPTS,
   ELEPHANT_TURN_TIMEOUT_MS,
-  ESTIMATED_CHARS_PER_TOKEN,
+  CHARS_PER_TOKEN,
   JEV_CONFIDENCE_FLOOR,
 } from "./limits.ts";
 import { log } from "./log.ts";
 
-const STATE_MAX_CHARS = DECISION_STATE_MAX_TOKENS * ESTIMATED_CHARS_PER_TOKEN;
+const STATE_MAX_CHARS = DECISION_STATE_MAX_TOKENS * CHARS_PER_TOKEN;
 const ELISION_MARKER = "\n[... middle of the state left out to fit the input cap ...]\n";
 const HALF = 2;
 const CHOICE_LINE = /^\s*CHOICE:\s*`?([A-Za-z_]+)`?\s*$/gim;
@@ -81,7 +82,8 @@ export function parseChoice(reply: string, options: readonly string[]): string |
 
 function questionFor(point: DecisionPointId, options: readonly string[]): JevQuestion {
   const { instructions, criteria } = DECISION_POINTS[point];
-  const described = options.map((option) => [option, (criteria as Record<string, string>)[option]!] as const);
+  const reworded = activeExtensions().decisionOptions.get(point);
+  const described = options.map((option) => [option, reworded?.[option] ?? (criteria as Record<string, string>)[option]!] as const);
   return { instructions, criteria: Object.fromEntries(described) };
 }
 

@@ -17,6 +17,16 @@ const eventsSchema = z.object({ nextOffset: z.number(), canceled: z.boolean() })
 const runStatusSchema = z.object({ status: z.string() });
 const commentSchema = z.object({ id: z.number() });
 
+export class TrackerHttpError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "TrackerHttpError";
+    this.status = status;
+  }
+}
+
 export type ClaimedRun = z.infer<typeof claimedRunSchema>;
 
 export interface TrackerEvent {
@@ -80,7 +90,7 @@ export class TrackerApi {
       redirect: "error",
       signal: AbortSignal.timeout(TRACKER_TIMEOUT_MS),
     });
-    if (!response.ok) throw new Error(`tracker answered ${response.status} for ${method} ${path}: ${(await response.text()).slice(0, ERROR_BODY_CHARS)}`);
+    if (!response.ok) throw new TrackerHttpError(response.status, `tracker answered ${response.status} for ${method} ${path}: ${(await response.text()).slice(0, ERROR_BODY_CHARS)}`);
     return response.status === NO_CONTENT ? undefined : response.json();
   }
 }

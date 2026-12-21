@@ -6,8 +6,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashTool, createLocalBashOperations } from "@earendil-works/pi-coding-agent";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { CONFINE_FAILED_MARKER, CONFINE_READY_MARKER } from "./confine-marker.ts";
+import { BUILTIN_TOOLS, FACTORY_TOOLS_ENV } from "./tool-names.ts";
 
-const BUILTIN_TOOLS = new Set(["bash", "read", "edit", "write", "grep", "find", "ls"]);
 const PATH_TOOLS = new Set(["read", "edit", "write", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set(["edit", "write"]);
 const BASH_ENV_NAMES = new Set(["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "SHELL"]);
@@ -72,6 +72,7 @@ export default async function (pi: ExtensionAPI) {
 	const gitPointerFile = existsSync(join(worktree, ".git")) && statSync(join(worktree, ".git")).isFile() ? [join(worktree, ".git")] : [];
 	const roots = [worktree, ...gitDirs];
 	const developerBinDir = realDeveloperBinDir();
+	const factoryTools = new Set((process.env[FACTORY_TOOLS_ENV] ?? "").split(",").filter(Boolean));
 
 	try {
 		await SandboxManager.initialize({
@@ -95,7 +96,7 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerTool({ ...sandboxedBash, execute: (id, params, signal, onUpdate, ctx) => sandboxedBash.execute(id, params, signal, onUpdate, ctx) });
 
 	pi.on("tool_call", (event, ctx) => {
-		if (!BUILTIN_TOOLS.has(event.toolName)) return { block: true, reason: `tool ${event.toolName} is not permitted` };
+		if (!BUILTIN_TOOLS.has(event.toolName) && !factoryTools.has(event.toolName)) return { block: true, reason: `tool ${event.toolName} is not permitted` };
 		if (!PATH_TOOLS.has(event.toolName)) return undefined;
 		const raw = (event.input as { path?: string }).path ?? ".";
 		const resolved = resolveToolPath(raw, ctx.cwd);

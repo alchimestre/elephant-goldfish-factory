@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -10,6 +10,7 @@ import type { Harness, HarnessSession, SendOptions, SessionSpec, TurnResult } fr
 
 const DENY_FOREIGN_PROCESS_INFO = "(deny process-info* (target others))";
 const SANDBOX_EXEC = "sandbox-exec";
+export const HERMES_HOME_DIR = "hermes";
 
 export interface HermesLayout {
   runDir: string;
@@ -53,6 +54,18 @@ const usageFileSchema = z.object({
 type UsageFile = z.infer<typeof usageFileSchema>;
 const pidFileSchema = z.object({ pid: z.number() });
 
+export function stopGateway(hermesHome: string): number | undefined {
+  const pidFile = join(hermesHome, "gateway.pid");
+  if (!existsSync(pidFile)) return undefined;
+  try {
+    const { pid } = pidFileSchema.parse(JSON.parse(readFileSync(pidFile, "utf8")));
+    process.kill(pid, "SIGTERM");
+    return pid;
+  } catch {
+    return undefined;
+  }
+}
+
 export class HermesHarness implements Harness {
   #layout: HermesLayout;
 
@@ -72,16 +85,20 @@ class HermesSession implements HarnessSession {
   #hermesHome: string;
   #current: ProcessHandle | undefined;
   #sessionId: string | undefined;
+  #discardPending: boolean;
   #turn = 0;
   #seen: UsageTotals = NO_USAGE;
 
   constructor(layout: HermesLayout, spec: SessionSpec) {
     const worktree = realpathSync(spec.worktree);
     const emptyHome = join(layout.runDir, "home-empty");
-    this.#hermesHome = join(layout.runDir, "hermes");
+    this.#hermesHome = join(layout.runDir, HERMES_HOME_DIR);
     mkdirSync(emptyHome, { recursive: true });
     mkdirSync(this.#hermesHome, { recursive: true });
     this.#spec = spec;
+    this.#sessionId = spec.resume?.sessionId;
+    this.#discardPending = spec.resume?.interrupted ?? false;
+    this.#seen = spec.resume?.spent ?? NO_USAGE;
     this.#env = hermesSessionEnv({ emptyHome, hermesHome: this.#hermesHome, pythonLibs: layout.pythonLibs, writeRoot: worktree, token: spec.token });
     this.#profile = join(layout.runDir, "factory.sb");
     const profile = hermesSandboxProfile({
@@ -97,7 +114,12 @@ class HermesSession implements HarnessSession {
 
   async send(prompt: string, options: SendOptions): Promise<TurnResult> {
     this.#turn += 1;
+    if (this.#discardPending) {
+      this.#discardPending = false;
+      await this.#discardInterruptedTurn();
+    }
     const usageFile = join(this.#hermesHome, `usage-${this.#turn}.json`);
+    rmSync(usageFile, { force: true });
     const { pin } = this.#spec;
     const args = [
       "-f", this.#profile, "hermes", "--safe-mode", "-z", prompt,
@@ -154,13 +176,7 @@ class HermesSession implements HarnessSession {
   }
 
   #stopDaemon(): void {
-    const pidFile = join(this.#hermesHome, "gateway.pid");
-    if (!existsSync(pidFile)) return;
-    try {
-      process.kill(pidFileSchema.parse(JSON.parse(readFileSync(pidFile, "utf8"))).pid, "SIGTERM");
-    } catch {
-      // the daemon already exited
-    }
+    stopGateway(this.#hermesHome);
   }
 
   async #discardInterruptedTurn(): Promise<void> {

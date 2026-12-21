@@ -28,6 +28,18 @@ export interface ProcessHandle {
   kill: () => void;
 }
 
+export interface GroupTracker {
+  started(pid: number): void;
+  ended(pid: number): void;
+}
+
+let groupTracker: GroupTracker | undefined;
+
+// Lets a run record the process groups it started, so a resume can kill the ones a SIGKILLed run process left behind.
+export function trackProcessGroups(tracker: GroupTracker | undefined): void {
+  groupTracker = tracker;
+}
+
 const shutdownHooks = new Set<() => void>();
 
 export function onShutdown(hook: () => void): () => void {
@@ -39,7 +51,7 @@ export function runShutdownHooks(): void {
   [...shutdownHooks].forEach((hook) => hook());
 }
 
-function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+export function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
   if (pid === undefined) return;
   try {
     process.kill(-pid, signal);
@@ -62,6 +74,8 @@ export function startProcess(command: string, args: string[], options: ProcessOp
   const startedAt = Date.now();
   const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
   const reapGroupOnExit = options.reapGroupOnExit ?? true;
+  const trackedPid = child.pid;
+  if (trackedPid !== undefined) groupTracker?.started(trackedPid);
   const stdout: string[] = [];
   const stderr: string[] = [];
   const splitStdout = lineSplitter(options.onStdoutLine);
@@ -88,6 +102,7 @@ export function startProcess(command: string, args: string[], options: ProcessOp
     finished = true;
     [timer, escalation, drain].forEach(clearTimeout);
     forget();
+    if (trackedPid !== undefined) groupTracker?.ended(trackedPid);
     resolve({ code, signal, stdout: stdout.join(""), stderr: stderr.join(""), timedOut, durationMs: Date.now() - startedAt });
   };
 

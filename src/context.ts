@@ -6,6 +6,7 @@ import type { Harness, HarnessSession, TurnResult } from "./harness/harness.ts";
 import type { ModelPin, Models } from "./models.ts";
 import type { Phase } from "./errors.ts";
 import type { Request } from "./request.ts";
+import type { RunState } from "./run-state.ts";
 import type { RunReporter } from "./tracker/reporter.ts";
 
 export interface Harnesses {
@@ -23,6 +24,7 @@ export interface RunBase {
   request: Request;
   env: FactoryEnv;
   db: FactoryDb;
+  state: RunState;
   git: GitContext;
   models: Models;
   harnesses: Harnesses;

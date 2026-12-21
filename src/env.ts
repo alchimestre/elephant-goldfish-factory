@@ -34,3 +34,7 @@ export function readFactoryEnv(env: NodeJS.ProcessEnv): FactoryEnv {
 export function assertRepoListed(repoUrl: string, listed: readonly string[]): void {
   if (!listed.includes(repoUrl)) throw new Error(`${repoUrl} is not listed in FACTORY_REPOS; the factory merges only to repositories the operator lists`);
 }
+
+export function stringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+}

@@ -16,10 +16,16 @@ import { bulletList, fillTemplate } from "../text.ts";
 
 type Attempt = { passed: true; changed: string[] } | { passed: false; feedback: string };
 
-export async function implementPhase(context: RunContext, elephant: Elephant, spec: Spec, task: Task): Promise<void> {
-  const base = headSha(context.git);
-  let feedback = "";
-  for (let attempt = 1; attempt <= IMPLEMENTER_ATTEMPTS; attempt += 1) {
+export async function implementPhase(context: RunContext, elephant: Elephant, spec: Spec, task: Task, taskIndex: number): Promise<void> {
+  const { state } = context;
+  const recordedBase = state.taskBase(taskIndex);
+  const head = headSha(context.git);
+  if (recordedBase !== undefined && recordedBase !== head) return;
+  const base = recordedBase ?? head;
+  if (recordedBase === undefined) state.startTask(taskIndex, base);
+  const resumed = state.resumeTask();
+  let feedback = resumed.feedback;
+  for (let attempt = resumed.attempt; attempt <= IMPLEMENTER_ATTEMPTS; attempt += 1) {
     assertWithinBudget(context.db, context.id, context.config.run_budget_usd, "implement");
     log(`implement attempt ${attempt}/${IMPLEMENTER_ATTEMPTS}: ${task.title}`);
     const outcome = await runAttempt(context, spec, task, base, attempt, feedback);
@@ -29,24 +35,18 @@ export async function implementPhase(context: RunContext, elephant: Elephant, sp
     }
     log(`attempt ${attempt} failed: ${tail(outcome.feedback, FAILURE_TAIL_CHARS)}`);
     feedback = outcome.feedback;
+    state.recordFeedback(feedback);
+    state.startAttempt(attempt + 1);
     if (attempt < IMPLEMENTER_ATTEMPTS) await routeAfterFailure(context, elephant, task, attempt, feedback);
     await cleanForNextAttempt(context, base);
   }
   throw new GiveUpError("implement", `the task failed ${IMPLEMENTER_ATTEMPTS} attempts:\n${feedback}`);
 }
 
-// Escalation, re-plan and re-align are not built yet, so any route but a retry gives the run up.
+// Escalation, re-plan and re-align are not built yet, so a retry is the only route offered.
 async function routeAfterFailure(context: RunContext, elephant: Elephant, task: Task, attempt: number, feedback: string): Promise<void> {
   const ladderPosition = `implementer attempt ${attempt} of ${IMPLEMENTER_ATTEMPTS}. Next on failure: implementer attempt ${attempt + 1}.`;
-  const decision = await decideTaskFailure(context, elephant, {
-    ladderPosition,
-    task,
-    failureTail: feedback,
-    options: ["continue", "re_plan", "re_align"],
-  });
-  if (decision.choice !== "continue") {
-    throw new GiveUpError("implement", `the failure routes to ${decision.choice} (${decision.source} decision), which this run cannot take yet:\n${feedback}`);
-  }
+  await decideTaskFailure(context, elephant, { ladderPosition, task, failureTail: feedback, options: ["continue"] });
 }
 
 // Ignored files (installed dependencies) survive a plain reset, so a failed attempt's leftovers are removed and the install redone.

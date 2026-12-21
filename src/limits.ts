@@ -1,6 +1,14 @@
-const MS_PER_SECOND = 1000;
+export const MS_PER_SECOND = 1000;
 const MS_PER_MINUTE = 60 * MS_PER_SECOND;
+export const MS_PER_HOUR = 60 * MS_PER_MINUTE;
+const HOURS_PER_DAY = 24;
+const MS_PER_DAY = HOURS_PER_DAY * MS_PER_HOUR;
 
+const RETENTION_DAYS = 7;
+export const RETENTION_MS = RETENTION_DAYS * MS_PER_DAY;
+export const GC_INTERVAL_MS = MS_PER_HOUR;
+export const GATEWAY_EXIT_WAIT_MS = 5 * MS_PER_SECOND;
+export const GATEWAY_POLL_MS = 100;
 export const KILL_GRACE_MS = 3 * MS_PER_SECOND;
 export const ELEPHANT_TURN_TIMEOUT_MS = 15 * MS_PER_MINUTE;
 export const IMPLEMENTER_TIMEOUT_MS = 10 * MS_PER_MINUTE;
@@ -19,7 +27,6 @@ export const ELEPHANT_CHOICE_ATTEMPTS = 2;
 
 export const JEV_CONFIDENCE_FLOOR = 0.7;
 export const DECISION_STATE_MAX_TOKENS = 16_000;
-export const ESTIMATED_CHARS_PER_TOKEN = 3;
 export const MEMORY_REPLY_ATTEMPTS = 2;
 export const PLAN_REVIEW_ROUNDS = 2;
 export const CODE_REVIEWERS = 3;
@@ -33,7 +40,7 @@ export const CONTAINER_MEMORY = "2g";
 export const TOKENS_PER_K = 1000;
 export const LESSONS_CAP_TOKENS = 16 * TOKENS_PER_K;
 export const CODEBASE_MAP_CAP_TOKENS = 4 * TOKENS_PER_K;
-export const CHARS_PER_TOKEN = 4;
+export const CHARS_PER_TOKEN = 3;
 
 export const FAILURE_TAIL_CHARS = 4000;
 export const SLUG_MAX_LENGTH = 40;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -51,4 +51,11 @@ test("missing, unknown and repeated checks are rejected", () => {
 
 test("a reply without a json block is rejected", () => {
   assert.throws(() => parseVerdict("all good", ["AC-1"], worktree), /no fenced json block/);
+});
+
+test("evidence that points through a symlink is rejected", () => {
+  symlinkSync("/etc/hosts", join(worktree, "src/hosts"));
+  symlinkSync("/etc", join(worktree, "src/etc"));
+  assert.throws(() => parseVerdict(reply([{ id: "AC-1", met: true, evidence: "src/hosts:1" }]), ["AC-1"], worktree), /not a regular file/);
+  assert.throws(() => parseVerdict(reply([{ id: "AC-1", met: true, evidence: "src/etc/hosts:1" }]), ["AC-1"], worktree), /outside the repository/);
 });

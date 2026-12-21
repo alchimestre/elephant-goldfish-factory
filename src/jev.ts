@@ -69,7 +69,7 @@ function parseAnswer(text: string, question: JevQuestion): JevAnswer {
     throw new JevError(`Jev returned an unreadable answer: ${(error as Error).message}`);
   }
   const answer = parsed.answers[QUESTION_ID];
-  if (!answer || !(answer.choice in question.criteria)) throw new JevError("Jev answered with no listed option");
+  if (!answer || !Object.hasOwn(question.criteria, answer.choice)) throw new JevError("Jev answered with no listed option");
   const inputTokens = parsed.usage.input_tokens;
   return {
     ...answer,

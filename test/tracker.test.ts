@@ -133,6 +133,7 @@ test("a cancel reported on an events reply rejects the cancel promise and silenc
   cancelEvents = true;
   reporter.start();
   await assert.rejects(reporter.canceled, RunCanceledError);
+  assert.throws(() => reporter.assertNotCanceled(), RunCanceledError);
   const callsAtCancel = calls.length;
   reporter.phase("plan");
   await reporter.finish({ kind: "canceled" });

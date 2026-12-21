@@ -1,12 +1,14 @@
-import { runInstall, runTestCommand, type CommandOutput } from "./container.ts";
+import type { CommandOutput } from "./container.ts";
 import type { RunContext } from "./context.ts";
 import type { Phase } from "./errors.ts";
+import { sandboxFor } from "./extensions/call.ts";
 
 type Stage = "install" | "test" | "lint" | "typecheck";
 
 async function recordedStage(context: RunContext, phase: Phase, stage: Stage, command: string, attempt: number): Promise<CommandOutput> {
   const job = { image: context.config.sandbox_image, worktree: context.worktree, name: `egf-${context.id}-${stage}-${Date.now()}`, command };
-  const output = await (stage === "install" ? runInstall(job) : runTestCommand(job));
+  const sandbox = sandboxFor(phase);
+  const output = await (stage === "install" ? sandbox.install(job) : sandbox.test(job));
   context.db.recordStep({
     runId: context.id,
     phase,

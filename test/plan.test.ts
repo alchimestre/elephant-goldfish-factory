@@ -10,7 +10,7 @@ import { GiveUpError } from "../src/errors.ts";
 import { git, type GitContext } from "../src/git.ts";
 import type { Harness, TurnResult } from "../src/harness/harness.ts";
 import { loadModels } from "../src/models.ts";
-import { planPhase, TASK_LIST_FILE } from "../src/phases/plan.ts";
+import { planPhase, readTaskList, TASK_LIST_FILE } from "../src/phases/plan.ts";
 
 const SPEC: Spec = { path: "docs/specs/EGF-1-clamp.md", acceptanceIds: new Set(["AC-1"]) };
 const DIFF_CAP = 100;
@@ -117,7 +117,8 @@ test("a blocking finding is fixed by the elephant and the fixed list is reviewed
   assert.equal(tasks[0]!.title, "Add clamp with bounds");
   assert.equal(reviewsRun(reviewer), 2);
   assert.match(elephant.sent[1]!, /task 1 \(Add clamp\): BLOCKER: bounds untested/);
-  assert.match(readFileSync(join(root, TASK_LIST_FILE), "utf8"), /Add clamp with bounds/);
+  assert.match(readFileSync(join(root, TASK_LIST_FILE), "utf8"), /"diff_estimate_lines"/);
+  assert.equal(readTaskList(root)[0]!.title, "Add clamp with bounds");
 });
 
 test("a blocking finding that survives the second review gives the run up", async () => {

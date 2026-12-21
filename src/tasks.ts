@@ -14,7 +14,7 @@ const taskSchema = z.strictObject({
   tests: z.array(relativePath).min(1),
 });
 
-const taskListSchema = z.strictObject({
+export const taskListSchema = z.strictObject({
   diff_estimate_lines: z.number().int().positive(),
   tasks: z.array(taskSchema).min(1),
 });

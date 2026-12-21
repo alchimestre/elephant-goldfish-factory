@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertWithinBudget } from "../budget.ts";
 import { recordTurn, type Elephant, type RunContext, type Spec } from "../context.ts";
@@ -8,10 +8,14 @@ import { ELEPHANT_TURN_TIMEOUT_MS, PLAN_REPLY_ATTEMPTS, PLAN_REVIEW_ROUNDS } fro
 import { log } from "../log.ts";
 import { blockingFindings, describeFindings } from "../plan-review.ts";
 import { loadRole } from "../roles.ts";
-import { parseTaskList, type Task, type TaskList, type TaskListContext } from "../tasks.ts";
+import { parseTaskList, taskListSchema, type Task, type TaskList, type TaskListContext } from "../tasks.ts";
 import { fillTemplate, JSON_INDENT } from "../text.ts";
 
 export const TASK_LIST_FILE = "tasks.json";
+
+export function readTaskList(runDir: string): Task[] {
+  return taskListSchema.parse(JSON.parse(readFileSync(join(runDir, TASK_LIST_FILE), "utf8"))).tasks;
+}
 
 export async function planPhase(context: RunContext, elephant: Elephant, spec: Spec): Promise<Task[]> {
   const draftPrompt = fillTemplate(loadRole("elephant-plan"), { test_globs: context.config.test_globs.join(", ") });
@@ -44,7 +48,7 @@ async function requestTaskList(context: RunContext, elephant: Elephant, spec: Sp
       continue;
     }
     assertEstimateWithinCap(parsed.diffEstimateLines, context.config.diff_cap_lines);
-    writeFileSync(join(context.dir, TASK_LIST_FILE), JSON.stringify({ tasks: parsed.tasks }, null, JSON_INDENT));
+    writeFileSync(join(context.dir, TASK_LIST_FILE), JSON.stringify({ diff_estimate_lines: parsed.diffEstimateLines, tasks: parsed.tasks }, null, JSON_INDENT));
     return parsed;
   }
   throw new GiveUpError("plan", `no valid task list after ${PLAN_REPLY_ATTEMPTS} replies: ${lastProblem}`);

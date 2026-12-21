@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
 import { z } from "zod";
 import { relativePath } from "./config.ts";
 import { extractJsonBlock } from "./tasks.ts";
@@ -50,7 +50,8 @@ function evidenceProblem(file: string, line: number, worktree: string): string |
   if (!relativePath.safeParse(file).success) return "not a repository-relative path";
   try {
     const path = join(worktree, file);
-    if (!statSync(path).isFile()) return "not a file";
+    if (!lstatSync(path).isFile()) return "not a regular file";
+    if (!realpathSync(path).startsWith(`${realpathSync(worktree)}${sep}`)) return "outside the repository";
     const lines = readFileSync(path, "utf8").split("\n").length;
     return line >= 1 && line <= lines ? undefined : `the file has ${lines} lines`;
   } catch {

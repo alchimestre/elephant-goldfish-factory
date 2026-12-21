@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS decisions (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS run_state (
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (run_id, key)
+);
+
 CREATE TABLE IF NOT EXISTS memory_changes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL REFERENCES runs(id),
@@ -60,6 +67,8 @@ CREATE TABLE IF NOT EXISTS memory_changes (
   created_at TEXT NOT NULL
 );
 `;
+
+const STORED_RUN_COLUMNS = "SELECT id, repo_url AS repoUrl, status, pid, spec_path AS specPath";
 
 export interface MemoryChangeRow {
   runId: string;
@@ -75,6 +84,25 @@ export interface RunRow {
   repoUrl: string;
   requestKey: string;
   requestTitle: string;
+}
+
+export interface StoredRun {
+  id: string;
+  repoUrl: string;
+  status: string;
+  pid: number;
+  specPath: string | null;
+}
+
+export interface EndedRun {
+  id: string;
+  endedAt: string;
+}
+
+export interface ElephantUsage {
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
 }
 
 export interface StepRow {
@@ -176,6 +204,50 @@ export class FactoryDb {
         row.jevProbabilities ? JSON.stringify(row.jevProbabilities) : null, row.jevError ?? null, row.fallback ? 1 : 0,
         row.elephantChoice ?? null, row.choice, row.source, new Date().toISOString(),
       );
+  }
+
+  getRun(id: string): StoredRun | undefined {
+    const row = this.#db.prepare(`${STORED_RUN_COLUMNS} FROM runs WHERE id = ?`).get(id);
+    return row as StoredRun | undefined;
+  }
+
+  runsWithStatus(status: "running" | "paused"): StoredRun[] {
+    return this.#db.prepare(`${STORED_RUN_COLUMNS} FROM runs WHERE status = ? ORDER BY started_at, id`).all(status) as unknown as StoredRun[];
+  }
+
+  runsEndedBefore(cutoff: string): EndedRun[] {
+    return this.#db.prepare("SELECT id, ended_at AS endedAt FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?").all(cutoff) as unknown as EndedRun[];
+  }
+
+  // Compare-and-set, so two resumers that both saw the old process dead, or the run paused, cannot both take the run over.
+  takeOverRun(id: string, deadPid: number, newPid: number): boolean {
+    const result = this.#db.prepare("UPDATE runs SET pid = ?, status = 'running' WHERE id = ? AND pid = ? AND status IN ('running', 'paused')").run(newPid, id, deadPid);
+    return result.changes === 1;
+  }
+
+  getState(runId: string, key: string): string | undefined {
+    const row = this.#db.prepare("SELECT value FROM run_state WHERE run_id = ? AND key = ?").get(runId, key) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  setState(runId: string, key: string, value: string): void {
+    this.#db.prepare("INSERT OR REPLACE INTO run_state (run_id, key, value) VALUES (?, ?, ?)").run(runId, key, value);
+  }
+
+  deleteState(runId: string, key: string): void {
+    this.#db.prepare("DELETE FROM run_state WHERE run_id = ? AND key = ?").run(runId, key);
+  }
+
+  stateKeys(runId: string, prefix: string): string[] {
+    const rows = this.#db.prepare("SELECT key FROM run_state WHERE run_id = ? AND substr(key, 1, ?) = ?").all(runId, prefix.length, prefix) as { key: string }[];
+    return rows.map((row) => row.key);
+  }
+
+  elephantUsage(runId: string): ElephantUsage {
+    const row = this.#db
+      .prepare("SELECT COALESCE(SUM(cost_usd), 0) AS costUsd, COALESCE(SUM(input_tokens), 0) AS inputTokens, COALESCE(SUM(output_tokens), 0) AS outputTokens FROM steps WHERE run_id = ? AND role = 'elephant'")
+      .get(runId);
+    return row as unknown as ElephantUsage;
   }
 
   elephantSessionId(runId: string): string | undefined {

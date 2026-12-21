@@ -1,29 +1,91 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { CONFIG_PATH, parseFactoryConfig } from "./config.ts";
-import type { FactoryEnv } from "./env.ts";
-import { deployKeySshCommand, git } from "./git.ts";
-import { FAILURE_TAIL_CHARS } from "./limits.ts";
+import type { FactoryConfig } from "./config.ts";
+import { FactoryDb } from "./db.ts";
+import { stringEnv, type FactoryEnv } from "./env.ts";
+import { deployKeySshCommand } from "./git.ts";
+import { FAILURE_TAIL_CHARS, GC_INTERVAL_MS } from "./limits.ts";
 import { log, tail } from "./log.ts";
-import { REPO_ROOT } from "./paths.ts";
+import { watchExtensions } from "./extensions/watch.ts";
+import { EXTENSIONS_DIR, REPO_ROOT } from "./paths.ts";
 import { startProcess } from "./process.ts";
+import { readRepositoryConfig } from "./repository.ts";
+import { resumeDeadRuns, resumeInProcess } from "./resume.ts";
+import { collectGarbage } from "./retention.ts";
 import { deployKeyPath } from "./run.ts";
 import { TrackerApi, type ClaimedRun } from "./tracker/api.ts";
-import { CLAIM_POLL_INTERVAL_MS, RUN_PROCESS_TIMEOUT_MS } from "./tracker/constants.ts";
+import { CLAIM_POLL_INTERVAL_MS, PAUSE_POLL_INTERVAL_MS, RUN_PROCESS_TIMEOUT_MS } from "./tracker/constants.ts";
 
 const CLI_ENTRY = join(REPO_ROOT, "src", "cli.ts");
 const NO_USAGE = { inputTokens: 0, outputTokens: 0 };
 
+type PauseState = "clear" | "waiting" | "resumed";
+
+// Reading every repository's config clones it, which can outlast the claim's lease, so a claim looks its repository up here and the map is rebuilt only on a miss.
+const repositoryByProject = new Map<string, string>();
+
 export async function runDaemon(env: FactoryEnv): Promise<never> {
   if (!env.planUrl || !env.planAgentApiKey) throw new Error("PLAN_URL and PLAN_AGENT_API_KEY are needed to run the daemon (see .env.example)");
   const api = new TrackerApi(env.planUrl, env.planAgentApiKey);
+  await resumeDeadRuns(env);
+  refreshRepositoryMap(env);
+  watchExtensions(EXTENSIONS_DIR);
+  let lastGcAt = 0;
+  let checkPauses = true;
   log("daemon: waiting for requests delegated to the factory user");
   for (;;) {
+    if (Date.now() - lastGcAt >= GC_INTERVAL_MS) {
+      lastGcAt = Date.now();
+      collectGarbageOf(env);
+    }
+    if (checkPauses && (await settlePausedRepositories(env)) !== "clear") {
+      await sleep(PAUSE_POLL_INTERVAL_MS);
+      continue;
+    }
+    checkPauses = false;
     const claimed = await claimNext(api);
-    if (claimed) await handleClaim(env, api, claimed);
-    else await sleep(CLAIM_POLL_INTERVAL_MS);
+    if (claimed) {
+      await handleClaim(env, api, claimed);
+      checkPauses = true;
+    } else {
+      await sleep(CLAIM_POLL_INTERVAL_MS);
+    }
+  }
+}
+
+// While a repository is paused nothing is claimed, so every waiting issue stays queued. Claims are not filtered by repository, so one paused repository holds the whole queue.
+async function settlePausedRepositories(env: FactoryEnv): Promise<PauseState> {
+  const db = new FactoryDb(join(env.home, "factory.sqlite"));
+  try {
+    const paused = db.runsWithStatus("paused");
+    let state: PauseState = "clear";
+    for (const repoUrl of env.repos) {
+      const repoState = await settleRepository(env, repoUrl, paused.filter((run) => run.repoUrl === repoUrl).map((run) => run.id));
+      if (repoState !== "clear") state = repoState;
+    }
+    return state;
+  } finally {
+    db.close();
+  }
+}
+
+async function settleRepository(env: FactoryEnv, repoUrl: string, pausedRunIds: string[]): Promise<PauseState> {
+  const config = readConfig(env, repoUrl);
+  if (!config) return "clear";
+  if (config.paused) return "waiting";
+  const [oldest] = pausedRunIds;
+  if (!oldest) return "clear";
+  log(`resuming paused run ${oldest}`);
+  await resumeInProcess(oldest);
+  return "resumed";
+}
+
+export function collectGarbageOf(env: FactoryEnv): string[] {
+  const db = new FactoryDb(join(env.home, "factory.sqlite"));
+  try {
+    return collectGarbage(env.home, db);
+  } finally {
+    db.close();
   }
 }
 
@@ -72,31 +134,30 @@ function runProcessArgs(repoUrl: string, run: ClaimedRun, issueId: number, issue
   ];
 }
 
-function stringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-}
-
 function projectKeyOf(issueIdentifier: string): string {
   return issueIdentifier.slice(0, issueIdentifier.lastIndexOf("-"));
 }
 
 function findRepository(env: FactoryEnv, projectKey: string): string {
-  for (const repoUrl of env.repos) {
-    if (trackerProjectOf(env, repoUrl) === projectKey) return repoUrl;
-  }
-  throw new Error(`no repository in FACTORY_REPOS has tracker_project ${projectKey}`);
+  const repoUrl = repositoryByProject.get(projectKey) ?? refreshRepositoryMap(env).get(projectKey);
+  if (!repoUrl) throw new Error(`no repository in FACTORY_REPOS has tracker_project ${projectKey}`);
+  return repoUrl;
 }
 
-function trackerProjectOf(env: FactoryEnv, repoUrl: string): string | undefined {
-  const scratch = mkdtempSync(join(tmpdir(), "egf-config-"));
+function refreshRepositoryMap(env: FactoryEnv): Map<string, string> {
+  repositoryByProject.clear();
+  for (const repoUrl of env.repos) {
+    const project = readConfig(env, repoUrl)?.tracker_project;
+    if (project) repositoryByProject.set(project, repoUrl);
+  }
+  return repositoryByProject;
+}
+
+function readConfig(env: FactoryEnv, repoUrl: string): FactoryConfig | undefined {
   try {
-    const context = { cwd: scratch, sshCommand: deployKeySshCommand(deployKeyPath(env.home, repoUrl)) };
-    git(context, ["clone", "--depth", "1", "--", repoUrl, "checkout"], { network: true });
-    return parseFactoryConfig(readFileSync(join(scratch, "checkout", CONFIG_PATH), "utf8")).tracker_project;
+    return readRepositoryConfig(deployKeySshCommand(deployKeyPath(env.home, repoUrl)), repoUrl);
   } catch (error) {
     log(`could not read the factory config of ${repoUrl}: ${(error as Error).message}`);
     return undefined;
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
   }
 }

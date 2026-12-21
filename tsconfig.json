@@ -10,7 +10,8 @@
     "verbatimModuleSyntax": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "@factory/extensions": ["./src/extensions/types.ts"] }
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "extensions"]
 }

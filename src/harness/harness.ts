@@ -23,11 +23,18 @@ export interface SendOptions {
   onEvent?: (event: HarnessEvent) => void;
 }
 
+export interface SessionResume {
+  sessionId: string;
+  interrupted: boolean;
+  spent: { costUsd: number; inputTokens: number; outputTokens: number };
+}
+
 export interface SessionSpec {
   worktree: string;
   pin: ModelPin;
   token: string;
   roleFile?: string;
+  resume?: SessionResume;
 }
 
 export interface HarnessSession {

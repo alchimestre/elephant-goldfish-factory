@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -8,7 +8,7 @@ import type { RunContext, Spec } from "../src/context.ts";
 import { FactoryDb } from "../src/db.ts";
 import { EVALUATE_REPORT_FILE } from "../src/evaluate-report.ts";
 import { GiveUpError } from "../src/errors.ts";
-import { git, type GitContext } from "../src/git.ts";
+import { git, headSha, type GitContext } from "../src/git.ts";
 import type { Harness, TurnResult } from "../src/harness/harness.ts";
 import { loadModels } from "../src/models.ts";
 import { evaluatePhase } from "../src/phases/evaluate.ts";
@@ -42,6 +42,22 @@ function fakeReviewers(replies: string[]): { harness: Harness; started: () => nu
     start: () => ({ send: async () => turn(replies[started++] ?? replies.at(-1)!), kill: async () => {}, close: async () => {} }),
   };
   return { harness, started: () => started };
+}
+
+function committingReviewer(replies: string[]): Harness {
+  let started = 0;
+  return {
+    start: ({ worktree }) => ({
+      send: async () => {
+        const worktreeGit: GitContext = { cwd: worktree, sshCommand: "" };
+        writeFileSync(join(worktree, "src/numbers.ts"), `export const clamp = ${started + 2};\n`);
+        git(worktreeGit, ["-c", "user.name=r", "-c", "user.email=r@example.invalid", "commit", "-q", "-am", "reviewer edit"]);
+        return turn(replies[started++] ?? replies.at(-1)!);
+      },
+      kill: async () => {},
+      close: async () => {},
+    }),
+  };
 }
 
 function setup(reviewerReplies: string[], extraFiles: Record<string, string> = {}) {
@@ -123,4 +139,26 @@ test("a reviewer that never returns a usable verdict blocks", async () => {
   const report = await evaluatePhase(context, SPEC, [TASK]);
   assert.equal(report.passed, false);
   assert.match(report.summary, /reviewer 1 gave no usable verdict/);
+});
+
+test("a reviewer that commits cannot change what merges", async () => {
+  const { context } = setup([verdict(true)]);
+  const headBefore = headSha(context.git);
+  const treeBefore = git(context.git, ["rev-parse", "HEAD^{tree}"]);
+  (context.harnesses as { codeReviewer: Harness }).codeReviewer = committingReviewer([verdict(true)]);
+  const report = await evaluatePhase(context, SPEC, [TASK]);
+  assert.equal(report.passed, true);
+  assert.equal(headSha(context.git), headBefore);
+  assert.equal(git(context.git, ["rev-parse", "HEAD^{tree}"]), treeBefore);
+  assert.equal(readFileSync(join(context.worktree, "src/numbers.ts"), "utf8"), "export const clamp = 1;\n");
+});
+
+test("a committed symlink named like a test is not followed", async () => {
+  const { context } = setup([verdict(true)]);
+  symlinkSync("/dev/zero", join(context.worktree, "test/zero.test.ts"));
+  git(context.git, ["add", "-A"]);
+  git(context.git, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "link"]);
+  const report = await evaluatePhase(context, SPEC, [TASK]);
+  assert.equal(report.passed, false);
+  assert.match(report.summary, /files only in the task list/);
 });

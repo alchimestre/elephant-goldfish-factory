@@ -1,6 +1,7 @@
 import type { StepRow } from "../db.ts";
 import type { TrackerEvent } from "./api.ts";
-import { MAX_MESSAGE_DELTA_CHARS, MAX_TOOL_RESULT_CHARS, MS_PER_SECOND, STEP_DETAIL_CHARS } from "./constants.ts";
+import { MS_PER_SECOND } from "../limits.ts";
+import { MAX_MESSAGE_DELTA_CHARS, MAX_TOOL_RESULT_CHARS, STEP_DETAIL_CHARS } from "./constants.ts";
 import { endSummary, type RunEnd } from "./run-end.ts";
 
 export function runStartedEvent(runId: string, threadId: string): TrackerEvent {

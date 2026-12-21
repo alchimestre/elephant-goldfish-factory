@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { FactoryDb } from "../src/db.ts";
 import { CHARS_PER_TOKEN, CODEBASE_MAP_CAP_TOKENS, LESSONS_CAP_TOKENS } from "../src/limits.ts";
-import { formatMemoryForPrompt, parseMemoryReply, readMemory, recordOperatorEdits, writeMemory, type MemoryLocation } from "../src/memory.ts";
+import { finishElephant, formatMemoryForPrompt, parseMemoryReply, readMemory, recordOperatorEdits, writeMemory, type MemoryLocation } from "../src/memory.ts";
 
 let root: string;
 let dbFile: string;
@@ -111,4 +111,21 @@ test("memory read into the prompt marks empty files", () => {
   const prompt = formatMemoryForPrompt(readMemory(location.dir));
   assert.match(prompt, /<lessons\.md>\nuse node:test\n<\/lessons\.md>/);
   assert.match(prompt, /<codebase-map\.md>\n\(empty\)\n<\/codebase-map\.md>/);
+});
+
+test("a memory update that throws after the merge is logged and the session is still closed", async () => {
+  const location = freshLocation();
+  db.updateRun(location.runId, { elephantSessionId: "session-1" });
+  let closed = false;
+  const elephant = {
+    send: async () => {
+      throw new Error("elephant gone");
+    },
+    kill: async () => {},
+    close: async () => {
+      closed = true;
+    },
+  };
+  await finishElephant({ id: location.runId, db } as never, elephant, "merged");
+  assert.equal(closed, true);
 });

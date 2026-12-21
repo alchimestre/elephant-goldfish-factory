@@ -72,3 +72,17 @@ export function runInstall(job: ContainerJob): Promise<CommandOutput> {
 export function runTestCommand(job: ContainerJob): Promise<CommandOutput> {
   return runJob(job, false, TEST_TIMEOUT_MS);
 }
+
+export async function killRunContainers(runId: string): Promise<void> {
+  const listed = await docker(["ps", "-q", "--filter", `name=egf-${runId}-`], IMAGE_INSPECT_TIMEOUT_MS);
+  const ids = listed.output.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (listed.ok && ids.length > 0) await docker(["kill", ...ids], IMAGE_INSPECT_TIMEOUT_MS);
+}
+
+export interface SandboxBackend {
+  ensureImage(image: string): Promise<void>;
+  install(job: ContainerJob): Promise<CommandOutput>;
+  test(job: ContainerJob): Promise<CommandOutput>;
+}
+
+export const dockerBackend: SandboxBackend = { ensureImage, install: runInstall, test: runTestCommand };

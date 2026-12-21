@@ -97,6 +97,17 @@ function extractFile(reply: string, file: MemoryFile): string | undefined {
   return start < 0 ? undefined : reply.slice(start + open.length, end);
 }
 
+// A memory failure after the merge must not change the run's result, and the session is closed whatever happens.
+export async function finishElephant(context: RunContext, elephant: Elephant, outcome: string | undefined): Promise<void> {
+  try {
+    if (outcome) await updateMemory(context, elephant, outcome);
+  } catch (error) {
+    log(`memory: update failed: ${(error as Error).message}`);
+  } finally {
+    await elephant.close();
+  }
+}
+
 export async function updateMemory(context: RunContext, elephant: Elephant, outcome: string): Promise<void> {
   if (!context.db.elephantSessionId(context.id)) return;
   let prompt = fillTemplate(loadRole("elephant-memory"), {

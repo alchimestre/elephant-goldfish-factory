@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import type { ToolSlot } from "../extensions/types.ts";
 import { piSessionEnv } from "../session-env.ts";
 import { startProcess, type ProcessHandle } from "../process.ts";
 import { CONFINE_READY_MARKER } from "./pi/confine-marker.ts";
@@ -14,6 +15,24 @@ const ISOLATION_FLAGS = ["--no-extensions", "--no-skills", "--no-prompt-template
 export interface PiLayout {
   agentDir: string;
   confineExtension: string;
+  tools?: readonly ToolSlot[];
+}
+
+export function piArgs(layout: PiLayout, spec: SessionSpec, prompt: string): string[] {
+  const { pin, roleFile } = spec;
+  const tools = layout.tools ?? [];
+  return [
+    "-p", "--mode", "json", "--no-session", "--no-approve",
+    "--agent-dir", layout.agentDir,
+    ...ISOLATION_FLAGS,
+    "-e", layout.confineExtension,
+    ...tools.flatMap((tool) => ["-e", tool.piExtension]),
+    "--model", `${pin.provider}/${pin.model}`,
+    "--thinking", pin.effort,
+    ...(roleFile ? ["--append-system-prompt", roleFile] : []),
+    "--tools", [GOLDFISH_TOOLS, ...tools.map((tool) => tool.name)].join(","),
+    "--", prompt,
+  ];
 }
 
 const eventSchema = z.looseObject({ type: z.string() });
@@ -75,21 +94,6 @@ class PiSession implements HarnessSession {
     this.#spec = spec;
   }
 
-  #args(prompt: string): string[] {
-    const { pin, roleFile } = this.#spec;
-    return [
-      "-p", "--mode", "json", "--no-session", "--no-approve",
-      "--agent-dir", this.#layout.agentDir,
-      ...ISOLATION_FLAGS,
-      "-e", this.#layout.confineExtension,
-      "--model", `${pin.provider}/${pin.model}`,
-      "--thinking", pin.effort,
-      ...(roleFile ? ["--append-system-prompt", roleFile] : []),
-      "--tools", GOLDFISH_TOOLS,
-      "--", prompt,
-    ];
-  }
-
   async send(prompt: string, options: SendOptions): Promise<TurnResult> {
     const totals = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
     let summary = "";
@@ -115,8 +119,8 @@ class PiSession implements HarnessSession {
       totals.inputTokens += message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
       totals.outputTokens += message.usage.output;
     };
-    const env = piSessionEnv({ home: homedir(), token: this.#spec.token });
-    this.#current = startProcess("pi", this.#args(prompt), { cwd: this.#spec.worktree, env, timeoutMs: options.timeoutMs, onStdoutLine, onStderrLine });
+    const env = piSessionEnv({ home: homedir(), token: this.#spec.token, extraTools: (this.#layout.tools ?? []).map((tool) => tool.name) });
+    this.#current = startProcess("pi", piArgs(this.#layout, this.#spec, prompt), { cwd: this.#spec.worktree, env, timeoutMs: options.timeoutMs, onStdoutLine, onStderrLine });
     const result = await this.#current.result;
     const succeeded = result.code === 0 && settled && confined && !result.timedOut;
     const status = result.timedOut ? "killed" : succeeded ? "ok" : "failed";

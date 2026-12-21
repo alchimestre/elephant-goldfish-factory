@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { assertRepoListed, loadDotEnv, readFactoryEnv } from "./env.ts";
-import { runDaemon } from "./daemon.ts";
+import { collectGarbageOf, runDaemon } from "./daemon.ts";
 import { runShutdownHooks } from "./process.ts";
-import { executeRun, type RunInput } from "./run.ts";
+import { executeRun, resumeRun, type RunInput, type RunResult } from "./run.ts";
 
-const USAGE = "usage: factory run --repo <git-ssh-url> --request <file-or-issue-key>\n       factory daemon";
+const WHOLE_NUMBER = /^\d+$/;
+const USAGE = "usage: factory run --repo <git-ssh-url> --request <file-or-issue-key>\n       factory daemon\n       factory resume <run-id>\n       factory gc";
 
 async function main(): Promise<number> {
   const { positionals, values } = parseArgs({
@@ -20,6 +21,8 @@ async function main(): Promise<number> {
   });
   loadDotEnv();
   if (positionals[0] === "daemon") return runDaemon(readFactoryEnv(process.env));
+  if (positionals[0] === "gc") return runGc();
+  if (positionals[0] === "resume" && positionals[1]) return printResult(await resumeRun(readFactoryEnv(process.env), positionals[1]));
   if (positionals[0] !== "run" || !values.repo || !values.request) {
     console.error(USAGE);
     return 2;
@@ -28,17 +31,25 @@ async function main(): Promise<number> {
   assertRepoListed(values.repo, env.repos);
   const input: RunInput = { repoUrl: values.repo, requestArgument: values.request, env };
   if (values["agent-run"]) input.agentRun = agentRunFrom(values);
-  const result = await executeRun(input);
+  return printResult(await executeRun(input));
+}
+
+function printResult(result: RunResult): number {
   console.log(JSON.stringify(result, null, 2));
   return result.status === "merged" ? 0 : 1;
 }
 
+function runGc(): number {
+  const cleaned = collectGarbageOf(readFactoryEnv(process.env));
+  console.log(`removed the worktree and sessions of ${cleaned.length} run(s)`);
+  return 0;
+}
+
 function agentRunFrom(values: Record<string, string | boolean | undefined>): NonNullable<RunInput["agentRun"]> {
-  const id = Number(values["agent-run"]);
-  const attempt = Number(values.attempt);
-  const issueId = Number(values["issue-id"]);
-  if (![id, attempt, issueId].every(Number.isInteger)) throw new Error("--agent-run needs --attempt and --issue-id as whole numbers");
-  return { id, attempt, issueId };
+  const given = [values["agent-run"], values.attempt, values["issue-id"]];
+  if (!given.every((value) => typeof value === "string" && WHOLE_NUMBER.test(value))) throw new Error("--agent-run needs --attempt and --issue-id as whole numbers");
+  const [id, attempt, issueId] = given.map(Number);
+  return { id: id!, attempt: attempt!, issueId: issueId! };
 }
 
 const SIGNAL_EXIT_CODE = 130;

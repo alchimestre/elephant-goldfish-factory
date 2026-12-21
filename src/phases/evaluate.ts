@@ -1,10 +1,11 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertWithinBudget } from "../budget.ts";
 import { acceptanceIdsNotNamed, codeLinesChanged, filesOutsideTaskList, isTestFile, protectedPathChanges, testRemovals, type CodeCheck } from "../code-checks.ts";
 import { recordTurn, type RunContext, type Spec } from "../context.ts";
 import { buildReport, writeReport, type EvaluateReport, type ReviewerResult } from "../evaluate-report.ts";
 import { GiveUpError } from "../errors.ts";
+import { extensionChecks } from "../extensions/call.ts";
 import { diffFiles, git, headSha, resetTo, type FileDiff } from "../git.ts";
 import type { HarnessEvent } from "../harness/harness.ts";
 import { CODE_REVIEWERS, FAILURE_TAIL_CHARS, REVIEW_DIFF_MAX_CHARS, REVIEWER_ATTEMPTS, REVIEWER_TIMEOUT_MS } from "../limits.ts";
@@ -20,7 +21,7 @@ export async function evaluatePhase(context: RunContext, spec: Spec, tasks: Task
   const base = syncWithMain(context);
   const diff = diffFiles(context.git, base);
   const codeLines = codeLinesChanged(diff, spec.path, context.config.test_globs);
-  const codeChecks = [...diffChecks(context, spec, tasks, diff, codeLines), acceptanceCheck(context, tasks, diff), ...(await containerChecks(context))];
+  const codeChecks = [...diffChecks(context, spec, tasks, diff, codeLines), acceptanceCheck(context, tasks, diff), ...(await containerChecks(context)), ...(await extensionChecks(context))];
   const codeChecksPassed = codeChecks.every((check) => check.problems.length === 0);
   const reviews = codeChecksPassed ? await runReviewers(context, spec, tasks, base, diff) : [];
   const report = buildReport(codeChecks, reviews);
@@ -44,7 +45,7 @@ function diffChecks(context: RunContext, spec: Spec, tasks: Task[], diff: FileDi
 
 function acceptanceCheck(context: RunContext, tasks: Task[], diff: FileDiff[]): CodeCheck {
   const tests = diff.filter((file) => !file.deleted && isTestFile(file.path, context.config.test_globs));
-  const texts = tests.map((file) => readFileSync(join(context.worktree, file.path), "utf8"));
+  const texts = tests.map((file) => git(context.git, ["show", `HEAD:${file.path}`]));
   const unnamed = acceptanceIdsNotNamed(tasks.flatMap((task) => task.acceptance), texts);
   return { name: "acceptance check IDs named by tests", problems: unnamed.map((id) => `${id} is named by no new or changed test`) };
 }
@@ -66,18 +67,20 @@ async function containerCheck(context: RunContext, stage: "lint" | "typecheck", 
 async function runReviewers(context: RunContext, spec: Spec, tasks: Task[], base: string, diff: FileDiff[]): Promise<ReviewerResult[]> {
   const ids = [...new Set(tasks.flatMap((task) => task.acceptance))];
   const prompt = reviewPrompt(context, spec, ids, base, diff);
+  const head = headSha(context.git);
   const results: ReviewerResult[] = [];
   for (let reviewer = 1; reviewer <= CODE_REVIEWERS; reviewer += 1) {
-    results.push(await runReviewer(context, prompt, ids, reviewer));
+    results.push(await runReviewer(context, prompt, ids, reviewer, head));
   }
+  if (headSha(context.git) !== head) throw new GiveUpError("evaluate", "a reviewer moved HEAD");
   return results;
 }
 
-async function runReviewer(context: RunContext, prompt: string, ids: string[], reviewer: number): Promise<ReviewerResult> {
+async function runReviewer(context: RunContext, prompt: string, ids: string[], reviewer: number, head: string): Promise<ReviewerResult> {
   let failure = "";
   for (let attempt = 1; attempt <= REVIEWER_ATTEMPTS; attempt += 1) {
     assertWithinBudget(context.db, context.id, context.config.run_budget_usd, "evaluate");
-    const outcome = await reviewAttempt(context, prompt, ids, reviewer, attempt);
+    const outcome = await reviewAttempt(context, prompt, ids, { reviewer, attempt, head });
     if ("checks" in outcome) return { reviewer, checks: outcome.checks };
     failure = outcome.failure;
     log(`reviewer ${reviewer} attempt ${attempt} failed: ${failure}`);
@@ -85,7 +88,9 @@ async function runReviewer(context: RunContext, prompt: string, ids: string[], r
   return { reviewer, failure };
 }
 
-async function reviewAttempt(context: RunContext, prompt: string, ids: string[], reviewer: number, attempt: number): Promise<{ checks: CheckVerdict[] } | { failure: string }> {
+// The sandbox blocks pushes, not commits, so a reviewer's commit is undone by returning to the head taken before the first reviewer.
+async function reviewAttempt(context: RunContext, prompt: string, ids: string[], review: { reviewer: number; attempt: number; head: string }): Promise<{ checks: CheckVerdict[] } | { failure: string }> {
+  const { reviewer, attempt, head } = review;
   const pin = context.models.code_reviewer;
   const session = context.harnesses.codeReviewer.start({ worktree: context.worktree, pin, token: context.env.anthropicToken, roleFile: roleFilePath("code-reviewer") });
   const eventLog = join(context.dir, `evaluate-review-${reviewer}-${attempt}.jsonl`);
@@ -93,7 +98,7 @@ async function reviewAttempt(context: RunContext, prompt: string, ids: string[],
   const turn = await session.send(prompt, { timeoutMs: REVIEWER_TIMEOUT_MS, onEvent });
   await session.close();
   recordTurn(context, { phase: "evaluate", role: `code-reviewer-${reviewer}`, pin, attempt }, turn);
-  resetTo(context.git, headSha(context.git), false);
+  resetTo(context.git, head, false);
   if (turn.status !== "ok") return { failure: `the session ${turn.status}: ${turn.detail ?? ""}` };
   try {
     return { checks: parseVerdict(turn.summary, ids, context.worktree) };

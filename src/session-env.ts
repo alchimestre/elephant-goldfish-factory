@@ -1,3 +1,5 @@
+import { FACTORY_TOOLS_ENV } from "./harness/pi/tool-names.ts";
+
 export const SESSION_PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 export const FACTORY_GIT_IDENTITY = { name: "Elephant Goldfish Factory", email: "factory@example.invalid" };
 
@@ -39,8 +41,10 @@ export function hermesSessionEnv(input: HermesEnvInput): Env {
 export interface PiEnvInput {
   home: string;
   token: string;
+  extraTools?: readonly string[];
 }
 
 export function piSessionEnv(input: PiEnvInput): Env {
-  return { ...baseSessionEnv(input.home), ANTHROPIC_OAUTH_TOKEN: input.token };
+  const env = { ...baseSessionEnv(input.home), ANTHROPIC_OAUTH_TOKEN: input.token };
+  return input.extraTools?.length ? { ...env, [FACTORY_TOOLS_ENV]: input.extraTools.join(",") } : env;
 }
