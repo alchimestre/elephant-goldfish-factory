@@ -1,0 +1,120 @@
+import { DatabaseSync } from "node:sqlite";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  repo_url TEXT NOT NULL,
+  request_key TEXT NOT NULL,
+  request_title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  spec_path TEXT,
+  elephant_session_id TEXT,
+  merged_sha TEXT,
+  message TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE TABLE IF NOT EXISTS steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  phase TEXT NOT NULL,
+  role TEXT NOT NULL,
+  model TEXT,
+  effort TEXT,
+  attempt INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  detail TEXT,
+  created_at TEXT NOT NULL
+);
+`;
+
+export interface RunRow {
+  id: string;
+  repoUrl: string;
+  requestKey: string;
+  requestTitle: string;
+}
+
+export interface StepRow {
+  runId: string;
+  phase: string;
+  role: string;
+  model?: string;
+  effort?: string;
+  attempt?: number;
+  status: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  durationMs?: number;
+  detail?: string;
+}
+
+export type RunColumns = Partial<{
+  status: string;
+  phase: string;
+  specPath: string;
+  elephantSessionId: string;
+  mergedSha: string;
+  message: string;
+  endedAt: string;
+}>;
+
+const RUN_COLUMN_NAMES: Record<keyof RunColumns, string> = {
+  status: "status",
+  phase: "phase",
+  specPath: "spec_path",
+  elephantSessionId: "elephant_session_id",
+  mergedSha: "merged_sha",
+  message: "message",
+  endedAt: "ended_at",
+};
+
+export class FactoryDb {
+  #db: DatabaseSync;
+
+  constructor(file: string) {
+    this.#db = new DatabaseSync(file);
+    this.#db.exec(SCHEMA);
+  }
+
+  createRun(run: RunRow): void {
+    this.#db
+      .prepare("INSERT INTO runs (id, repo_url, request_key, request_title, status, phase, pid, started_at) VALUES (?, ?, ?, ?, 'running', 'baseline', ?, ?)")
+      .run(run.id, run.repoUrl, run.requestKey, run.requestTitle, process.pid, new Date().toISOString());
+  }
+
+  updateRun(id: string, columns: RunColumns): void {
+    const entries = Object.entries(columns) as [keyof RunColumns, string][];
+    if (entries.length === 0) return;
+    const assignments = entries.map(([key]) => `${RUN_COLUMN_NAMES[key]} = ?`).join(", ");
+    this.#db.prepare(`UPDATE runs SET ${assignments} WHERE id = ?`).run(...entries.map(([, value]) => value), id);
+  }
+
+  recordStep(step: StepRow): void {
+    this.#db
+      .prepare(
+        "INSERT INTO steps (run_id, phase, role, model, effort, attempt, status, input_tokens, output_tokens, cost_usd, duration_ms, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        step.runId, step.phase, step.role, step.model ?? null, step.effort ?? null, step.attempt ?? 1, step.status,
+        step.inputTokens ?? 0, step.outputTokens ?? 0, step.costUsd ?? 0, step.durationMs ?? 0, step.detail ?? null,
+        new Date().toISOString(),
+      );
+  }
+
+  runCostUsd(runId: string): number {
+    const row = this.#db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM steps WHERE run_id = ?").get(runId) as { total: number };
+    return row.total;
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+}

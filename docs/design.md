@@ -269,10 +269,9 @@ Required tracker columns: Needs human; Spec review on repositories with the Alig
 ```text
 $FACTORY_HOME/
   factory.sqlite
-  runs/<run-id>/        task list, reports, worktree
+  runs/<run-id>/        task list, reports, worktree, hermes/ (the elephant's HERMES_HOME)
   repos/<repo>/         clone, lessons.md, codebase-map.md
   roles/<role>/         instructions per role
-  hermes/               HERMES_HOME of the current run's elephant
   pi-agent/             Pi agent directory for goldfish
 ```
 

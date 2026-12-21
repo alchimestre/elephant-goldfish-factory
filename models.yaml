@@ -1,0 +1,10 @@
+elephant:
+  harness: hermes
+  provider: anthropic
+  model: claude-opus-5-5
+  effort: high
+implementer:
+  harness: pi
+  provider: anthropic
+  model: claude-haiku-5-5
+  effort: low

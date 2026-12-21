@@ -1,0 +1,139 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { GIT_LOCAL_TIMEOUT_MS, GIT_NETWORK_TIMEOUT_MS } from "./limits.ts";
+import { baseSessionEnv } from "./session-env.ts";
+import { shellQuote } from "./text.ts";
+
+const READ_ONLY_PUSH_URL = "invalid://remote-is-read-only";
+const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
+// A session can alter the worktree and .git contents, never .git/config; these close the remaining ways git runs worktree-supplied code.
+const HARDENING = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
+export interface GitContext {
+  cwd: string;
+  sshCommand: string;
+}
+
+interface GitOptions {
+  network?: boolean;
+  env?: Record<string, string>;
+}
+
+export function deployKeySshCommand(keyPath: string): string {
+  return `ssh -F /dev/null -i ${shellQuote(keyPath)} -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=accept-new`;
+}
+
+// Trusted-side git never reads the operator's git configuration or the SSH agent; the deploy key is set only for network commands.
+export function git(context: GitContext, args: string[], options: GitOptions = {}): string {
+  const env = {
+    ...baseSessionEnv(homedir()),
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    ...(options.network ? { GIT_SSH_COMMAND: context.sshCommand } : {}),
+    ...options.env,
+  };
+  return execFileSync("git", [...HARDENING, ...args], {
+    cwd: context.cwd,
+    env,
+    timeout: options.network ? GIT_NETWORK_TIMEOUT_MS : GIT_LOCAL_TIMEOUT_MS,
+    maxBuffer: MAX_GIT_OUTPUT_BYTES,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+export function cloneReadOnly(context: GitContext, url: string, destination: string, branch: string): void {
+  git(context, ["clone", "--no-hardlinks", "--", url, destination], { network: true });
+  const clone = { ...context, cwd: destination };
+  git(clone, ["remote", "set-url", "--push", "origin", READ_ONLY_PUSH_URL]);
+  git(clone, ["checkout", "-b", branch]);
+}
+
+export function cloneLocal(context: GitContext, destination: string): void {
+  git(context, ["clone", "--quiet", "--no-hardlinks", "--", context.cwd, destination]);
+}
+
+export function headSha(context: GitContext): string {
+  return git(context, ["rev-parse", "HEAD"]).trim();
+}
+
+// The index inside the worktree is session-writable (assume-unchanged, renames), so every snapshot is staged into a throwaway index.
+function withScratchIndex<T>(body: (indexEnv: Record<string, string>) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "egf-index-"));
+  try {
+    return body({ GIT_INDEX_FILE: join(dir, "index") });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function stageSnapshot(context: GitContext, base: string, env: Record<string, string>, paths: string[]): void {
+  git(context, ["read-tree", base], { env });
+  git(context, ["add", "-A", "--", ...paths], { env });
+}
+
+const WHOLE_WORKTREE = ["."];
+
+// Every path whose content differs from `base`, including deletions and both sides of a rename; ignored files are excluded.
+export function changedFilesSince(context: GitContext, base: string): string[] {
+  return withScratchIndex((env) => {
+    stageSnapshot(context, base, env, WHOLE_WORKTREE);
+    const listing = git(context, ["diff", "--cached", "--name-only", "--no-renames", "-z", base], { env });
+    return listing.split("\0").filter(Boolean).sort();
+  });
+}
+
+// Commits exactly `paths` as they are on disk, on top of `parent`, then moves the branch and worktree to that commit.
+export function commitSnapshot(context: GitContext, parent: string, message: string, paths: string[]): string {
+  const commit = withScratchIndex((env) => {
+    stageSnapshot(context, parent, env, paths);
+    const tree = git(context, ["write-tree"], { env }).trim();
+    return git(context, ["commit-tree", tree, "-p", parent, "-m", message]).trim();
+  });
+  git(context, ["reset", "--hard", "--quiet", commit]);
+  return commit;
+}
+
+// Squashes the branch's tree onto `parent` as one commit.
+export function squashCommit(context: GitContext, parent: string, message: string): string {
+  const tree = git(context, ["rev-parse", "HEAD^{tree}"]).trim();
+  const commit = git(context, ["commit-tree", tree, "-p", parent, "-m", message]).trim();
+  git(context, ["reset", "--hard", "--quiet", commit]);
+  return commit;
+}
+
+// The real index is deleted first: reset --hard skips entries a session marked assume-unchanged.
+export function resetTo(context: GitContext, commit: string, removeIgnored: boolean): void {
+  rmSync(join(context.cwd, ".git", "index"), { force: true });
+  git(context, ["reset", "--hard", "--quiet", commit]);
+  git(context, ["clean", removeIgnored ? "-fdxq" : "-fdq"]);
+}
+
+export function fetchMain(context: GitContext): string {
+  git(context, ["fetch", "--quiet", "origin", "main"], { network: true });
+  return git(context, ["rev-parse", "FETCH_HEAD"]).trim();
+}
+
+export function rebaseOnto(context: GitContext, commit: string): void {
+  try {
+    git(context, ["rebase", commit]);
+  } catch (error) {
+    git(context, ["rebase", "--abort"]);
+    throw error;
+  }
+}
+
+export function isAncestor(context: GitContext, ancestor: string, descendant: string): boolean {
+  try {
+    git(context, ["merge-base", "--is-ancestor", ancestor, descendant]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pushFastForward(context: GitContext, url: string): void {
+  git(context, ["push", "--", url, "HEAD:refs/heads/main"], { network: true });
+}

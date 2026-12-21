@@ -1,0 +1,171 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { hermesSessionEnv } from "../session-env.ts";
+import { onShutdown, startProcess, type ProcessHandle, type ProcessResult } from "../process.ts";
+import { NO_USAGE, readSessionTotals, usageDelta, type UsageTotals } from "./hermes-usage.ts";
+import { GIT_LOCAL_TIMEOUT_MS } from "../limits.ts";
+import type { Harness, HarnessSession, SendOptions, SessionSpec, TurnResult } from "./harness.ts";
+
+const DENY_FOREIGN_PROCESS_INFO = "(deny process-info* (target others))";
+const SANDBOX_EXEC = "sandbox-exec";
+
+export interface HermesLayout {
+  runDir: string;
+  pythonLibs: string;
+}
+
+export interface SandboxProfileInput {
+  operatorHome: string;
+  readable: string[];
+  writable: string[];
+  readOnly: string[];
+}
+
+const sbplString = (path: string) => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+const subpaths = (paths: string[]) => paths.map((path) => `(subpath ${sbplString(path)})`).join(" ");
+
+export function hermesSandboxProfile(input: SandboxProfileInput): string {
+  return [
+    "(version 1)",
+    "(allow default)",
+    `(deny file-read-data ${subpaths([input.operatorHome])})`,
+    `(allow file-read-data ${subpaths(input.readable)})`,
+    `(deny file-write* ${subpaths([input.operatorHome])})`,
+    `(allow file-write* ${subpaths(input.writable)})`,
+    `(deny file-write* ${subpaths(input.readOnly)})`,
+    DENY_FOREIGN_PROCESS_INFO,
+    "",
+  ].join("\n");
+}
+
+const usageFileSchema = z.object({
+  estimated_cost_usd: z.number().nullish(),
+  input_tokens: z.number().nullish(),
+  output_tokens: z.number().nullish(),
+  session_id: z.string().nullish(),
+  completed: z.boolean().optional(),
+  failed: z.boolean().optional(),
+  failure: z.string().nullish(),
+});
+
+type UsageFile = z.infer<typeof usageFileSchema>;
+const pidFileSchema = z.object({ pid: z.number() });
+
+export class HermesHarness implements Harness {
+  #layout: HermesLayout;
+
+  constructor(layout: HermesLayout) {
+    this.#layout = layout;
+  }
+
+  start(spec: SessionSpec): HarnessSession {
+    return new HermesSession(this.#layout, spec);
+  }
+}
+
+class HermesSession implements HarnessSession {
+  #spec: SessionSpec;
+  #env: Record<string, string>;
+  #profile: string;
+  #hermesHome: string;
+  #current: ProcessHandle | undefined;
+  #sessionId: string | undefined;
+  #turn = 0;
+  #seen: UsageTotals = NO_USAGE;
+
+  constructor(layout: HermesLayout, spec: SessionSpec) {
+    const worktree = realpathSync(spec.worktree);
+    const emptyHome = join(layout.runDir, "home-empty");
+    this.#hermesHome = join(layout.runDir, "hermes");
+    mkdirSync(emptyHome, { recursive: true });
+    mkdirSync(this.#hermesHome, { recursive: true });
+    this.#spec = spec;
+    this.#env = hermesSessionEnv({ emptyHome, hermesHome: this.#hermesHome, pythonLibs: layout.pythonLibs, writeRoot: worktree, token: spec.token });
+    this.#profile = join(layout.runDir, "factory.sb");
+    const profile = hermesSandboxProfile({
+      operatorHome: homedir(),
+      readable: [this.#hermesHome, layout.pythonLibs, worktree, emptyHome],
+      writable: [this.#hermesHome, worktree, emptyHome],
+      readOnly: [join(worktree, ".git")],
+    });
+    if (!profile.includes(DENY_FOREIGN_PROCESS_INFO)) throw new Error("refusing to start Hermes without the process-information deny");
+    writeFileSync(this.#profile, profile);
+    onShutdown(() => this.#stopDaemon());
+  }
+
+  async send(prompt: string, options: SendOptions): Promise<TurnResult> {
+    this.#turn += 1;
+    const usageFile = join(this.#hermesHome, `usage-${this.#turn}.json`);
+    const { pin } = this.#spec;
+    const args = [
+      "-f", this.#profile, "hermes", "--safe-mode", "-z", prompt,
+      ...(this.#sessionId ? ["--resume", this.#sessionId] : []),
+      "--provider", pin.provider, "-m", pin.model, "--reasoning", pin.effort,
+      "-t", "file", "--usage-file", usageFile,
+    ];
+    this.#current = startProcess(SANDBOX_EXEC, args, {
+      cwd: this.#spec.worktree,
+      env: this.#env,
+      timeoutMs: options.timeoutMs,
+      reapGroupOnExit: false,
+    });
+    const result = await this.#current.result;
+    const usage = existsSync(usageFile) ? usageFileSchema.parse(JSON.parse(readFileSync(usageFile, "utf8"))) : undefined;
+    this.#sessionId ??= usage?.session_id ?? undefined;
+    if (result.timedOut) await this.#discardInterruptedTurn();
+    return this.#turnResult(result, usage);
+  }
+
+  // A usage file covers only its own process (observed: a resumed turn's file is smaller than the first's), and a killed client writes none.
+  // The session store holds the running total, so a turn's usage is the growth of that total; the file is the fallback.
+  #turnUsage(usage?: UsageFile): UsageTotals {
+    const total = readSessionTotals(join(this.#hermesHome, "state.db"));
+    if (!total) {
+      return { costUsd: usage?.estimated_cost_usd ?? 0, inputTokens: usage?.input_tokens ?? 0, outputTokens: usage?.output_tokens ?? 0 };
+    }
+    const turn = usageDelta(total, this.#seen);
+    this.#seen = total;
+    return turn;
+  }
+
+  #turnResult(result: ProcessResult, usage?: UsageFile): TurnResult {
+    const succeeded = result.code === 0 && usage?.completed === true && usage.failed !== true;
+    const status = result.timedOut ? "killed" : succeeded ? "ok" : "failed";
+    const detail = status === "ok" ? undefined : (usage?.failure ?? `exit ${result.code}: ${result.stderr.trim()}`);
+    return {
+      status,
+      summary: result.stdout.trim(),
+      ...this.#turnUsage(usage),
+      durationMs: result.durationMs,
+      sessionId: this.#sessionId,
+      detail,
+    };
+  }
+
+  async kill(): Promise<void> {
+    this.#current?.kill();
+    this.#stopDaemon();
+  }
+
+  async close(): Promise<void> {
+    this.#stopDaemon();
+  }
+
+  #stopDaemon(): void {
+    const pidFile = join(this.#hermesHome, "gateway.pid");
+    if (!existsSync(pidFile)) return;
+    try {
+      process.kill(pidFileSchema.parse(JSON.parse(readFileSync(pidFile, "utf8"))).pid, "SIGTERM");
+    } catch {
+      // the daemon already exited
+    }
+  }
+
+  async #discardInterruptedTurn(): Promise<void> {
+    this.#stopDaemon();
+    if (!this.#sessionId) return;
+    await startProcess("hermes", ["sessions", "discard", this.#sessionId, "--yes"], { env: this.#env, timeoutMs: GIT_LOCAL_TIMEOUT_MS }).result;
+  }
+}
