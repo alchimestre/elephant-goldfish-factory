@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { CONFIG_PATH, parseFactoryConfig } from "./config.ts";
-import type { Harnesses, RunBase, RunContext, Spec } from "./context.ts";
+import type { Elephant, Harnesses, RunBase, RunContext } from "./context.ts";
 import { FactoryDb } from "./db.ts";
 import type { FactoryEnv } from "./env.ts";
 import { GiveUpError, type Phase } from "./errors.ts";
@@ -11,6 +11,7 @@ import { HermesHarness } from "./harness/hermes.ts";
 import { PiHarness } from "./harness/pi.ts";
 import { RUN_ID_SUFFIX_BYTES } from "./limits.ts";
 import { log } from "./log.ts";
+import { memoryLocation, recordOperatorEdits, updateMemory } from "./memory.ts";
 import { loadModels } from "./models.ts";
 import { CONFINE_EXTENSION } from "./paths.ts";
 import { alignPhase } from "./phases/align.ts";
@@ -100,26 +101,33 @@ function enter(context: RunContext, phase: Phase): void {
 
 async function runPipeline(base: RunBase): Promise<string> {
   const context = await openWorktree(base);
+  recordOperatorEdits(memoryLocation(context));
   enter(context, "baseline");
   await baselinePhase(context);
-  const spec = await designAndBuild(context);
-  enter(context, "merge");
-  return mergePhase(context, spec);
-}
-
-async function designAndBuild(context: RunContext): Promise<Spec> {
   const elephant = context.harnesses.elephant.start({ worktree: context.worktree, pin: context.models.elephant, token: context.env.anthropicToken });
+  let outcome: string | undefined;
   try {
-    enter(context, "align");
-    const spec = await alignPhase(context, elephant);
-    enter(context, "plan");
-    const tasks = await planPhase(context, elephant, spec);
-    const [first] = tasks;
-    if (tasks.length > 1) log(`the walking skeleton runs only the first of ${tasks.length} tasks`);
-    enter(context, "implement");
-    await implementPhase(context, elephant, spec, first!);
-    return spec;
+    const mergedSha = await designBuildMerge(context, elephant);
+    outcome = "merged";
+    return mergedSha;
+  } catch (error) {
+    if (error instanceof GiveUpError) outcome = `gave up in ${error.phase}: ${error.message}`;
+    throw error;
   } finally {
+    if (outcome) await updateMemory(context, elephant, outcome);
     await elephant.close();
   }
+}
+
+async function designBuildMerge(context: RunContext, elephant: Elephant): Promise<string> {
+  enter(context, "align");
+  const spec = await alignPhase(context, elephant);
+  enter(context, "plan");
+  const tasks = await planPhase(context, elephant, spec);
+  const [first] = tasks;
+  if (tasks.length > 1) log(`the walking skeleton runs only the first of ${tasks.length} tasks`);
+  enter(context, "implement");
+  await implementPhase(context, elephant, spec, first!);
+  enter(context, "merge");
+  return mergePhase(context, spec);
 }

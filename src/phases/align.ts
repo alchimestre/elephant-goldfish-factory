@@ -6,6 +6,7 @@ import { decideAlignGo } from "../decision-hooks.ts";
 import { GiveUpError } from "../errors.ts";
 import { changedFilesSince, commitSnapshot, headSha } from "../git.ts";
 import { ELEPHANT_TURN_TIMEOUT_MS } from "../limits.ts";
+import { formatMemoryForPrompt, memoryLocation, readMemory } from "../memory.ts";
 import { loadRole } from "../roles.ts";
 import { acceptanceIdsIn } from "../tasks.ts";
 import { fillTemplate, slugify } from "../text.ts";
@@ -19,6 +20,7 @@ export async function alignPhase(context: RunContext, elephant: Elephant): Promi
     request_title: context.request.title,
     request_body: context.request.body,
     spec_path: specPath,
+    memory: formatMemoryForPrompt(readMemory(memoryLocation(context).dir)),
   });
   assertWithinBudget(context.db, context.id, context.config.run_budget_usd, "align");
   const turn = await elephant.send(`${loadRole("elephant")}\n\n${prompt}`, { timeoutMs: ELEPHANT_TURN_TIMEOUT_MS });

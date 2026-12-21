@@ -48,7 +48,27 @@ CREATE TABLE IF NOT EXISTS decisions (
   source TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS memory_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(id),
+  repo TEXT NOT NULL,
+  file TEXT NOT NULL,
+  source TEXT NOT NULL,
+  diff TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `;
+
+export interface MemoryChangeRow {
+  runId: string;
+  repo: string;
+  file: string;
+  source: "operator" | "elephant";
+  diff: string;
+  content: string;
+}
 
 export interface RunRow {
   id: string;
@@ -150,6 +170,24 @@ export class FactoryDb {
         row.jevProbabilities ? JSON.stringify(row.jevProbabilities) : null, row.jevError ?? null, row.fallback ? 1 : 0,
         row.elephantChoice ?? null, row.choice, row.source, new Date().toISOString(),
       );
+  }
+
+  elephantSessionId(runId: string): string | undefined {
+    const row = this.#db.prepare("SELECT elephant_session_id AS id FROM runs WHERE id = ?").get(runId) as { id: string | null } | undefined;
+    return row?.id ?? undefined;
+  }
+
+  lastMemoryContent(repo: string, file: string): string | undefined {
+    const row = this.#db.prepare("SELECT content FROM memory_changes WHERE repo = ? AND file = ? ORDER BY id DESC LIMIT 1").get(repo, file) as
+      | { content: string }
+      | undefined;
+    return row?.content;
+  }
+
+  recordMemoryChange(change: MemoryChangeRow): void {
+    this.#db
+      .prepare("INSERT INTO memory_changes (run_id, repo, file, source, diff, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(change.runId, change.repo, change.file, change.source, change.diff, change.content, new Date().toISOString());
   }
 
   runCostUsd(runId: string): number {

@@ -1,5 +1,9 @@
 Phase: Align. Turn the request below into a spec.
 
+Elephant memory for this repository, from earlier runs. Use it; do not edit it.
+
+{{memory}}
+
 Request {{request_key}}: {{request_title}}
 
 {{request_body}}

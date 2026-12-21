@@ -1,4 +1,4 @@
-export type Phase = "baseline" | "align" | "plan" | "implement" | "merge";
+export type Phase = "baseline" | "align" | "plan" | "implement" | "merge" | "memory";
 
 export class GiveUpError extends Error {
   phase: Phase;

@@ -19,10 +19,16 @@ export const ELEPHANT_CHOICE_ATTEMPTS = 2;
 export const JEV_CONFIDENCE_FLOOR = 0.7;
 export const DECISION_STATE_MAX_TOKENS = 16_000;
 export const ESTIMATED_CHARS_PER_TOKEN = 3;
+export const MEMORY_REPLY_ATTEMPTS = 2;
 
 export const CONTAINER_PIDS_LIMIT = 512;
 export const CONTAINER_CPUS = "2";
 export const CONTAINER_MEMORY = "2g";
+
+export const TOKENS_PER_K = 1000;
+export const LESSONS_CAP_TOKENS = 16 * TOKENS_PER_K;
+export const CODEBASE_MAP_CAP_TOKENS = 4 * TOKENS_PER_K;
+export const CHARS_PER_TOKEN = 4;
 
 export const FAILURE_TAIL_CHARS = 4000;
 export const SLUG_MAX_LENGTH = 40;
