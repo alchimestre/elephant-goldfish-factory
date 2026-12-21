@@ -1,6 +1,6 @@
 import { ensureImage } from "../container.ts";
 import type { RunContext } from "../context.ts";
-import { GiveUpError } from "../errors.ts";
+import { GiveUpError, PausedError } from "../errors.ts";
 import { headSha, resetTo } from "../git.ts";
 import { FAILURE_TAIL_CHARS } from "../limits.ts";
 import { log, tail } from "../log.ts";
@@ -14,7 +14,7 @@ export async function baselinePhase(context: RunContext): Promise<void> {
   const baseline = await runSuite(context, "baseline");
   resetTo(context.git, headSha(context.git), false);
   if (!baseline.ok) {
-    throw new GiveUpError("baseline", `main is red; the baseline check failed:\n${tail(baseline.output, FAILURE_TAIL_CHARS)}`);
+    throw new PausedError(`main is red; the baseline check failed:\n${tail(baseline.output, FAILURE_TAIL_CHARS)}`);
   }
   log("baseline green");
 }

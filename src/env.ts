@@ -9,6 +9,7 @@ export interface FactoryEnv {
   planUrl: string | undefined;
   planApiKey: string | undefined;
   jevApiKey: string | undefined;
+  planAgentApiKey: string | undefined;
 }
 
 export function loadDotEnv(): void {
@@ -26,6 +27,7 @@ export function readFactoryEnv(env: NodeJS.ProcessEnv): FactoryEnv {
     planUrl: env.PLAN_URL || undefined,
     planApiKey: env.PLAN_API_KEY || undefined,
     jevApiKey: env.TYPESAFE_API_KEY || undefined,
+    planAgentApiKey: env.PLAN_AGENT_API_KEY || undefined,
   };
 }
 

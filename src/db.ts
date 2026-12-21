@@ -129,6 +129,7 @@ const RUN_COLUMN_NAMES: Record<keyof RunColumns, string> = {
 
 export class FactoryDb {
   #db: DatabaseSync;
+  #stepListener: ((step: StepRow) => void) | undefined;
 
   constructor(file: string) {
     this.#db = new DatabaseSync(file);
@@ -148,6 +149,10 @@ export class FactoryDb {
     this.#db.prepare(`UPDATE runs SET ${assignments} WHERE id = ?`).run(...entries.map(([, value]) => value), id);
   }
 
+  onStep(listener: (step: StepRow) => void): void {
+    this.#stepListener = listener;
+  }
+
   recordStep(step: StepRow): void {
     this.#db
       .prepare(
@@ -158,6 +163,7 @@ export class FactoryDb {
         step.inputTokens ?? 0, step.outputTokens ?? 0, step.costUsd ?? 0, step.durationMs ?? 0, step.detail ?? null,
         new Date().toISOString(),
       );
+    this.#stepListener?.(step);
   }
 
   recordDecision(row: DecisionRow): void {

@@ -9,3 +9,10 @@ export class GiveUpError extends Error {
     this.phase = phase;
   }
 }
+
+export class PausedError extends GiveUpError {
+  constructor(message: string) {
+    super("baseline", message);
+    this.name = "PausedError";
+  }
+}
