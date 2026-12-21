@@ -10,7 +10,7 @@ const modelPin = z.strictObject({
   effort: z.string().min(1),
 });
 
-const modelsSchema = z.strictObject({ elephant: modelPin, implementer: modelPin, code_reviewer: modelPin });
+const modelsSchema = z.strictObject({ elephant: modelPin, implementer: modelPin, plan_reviewer: modelPin, code_reviewer: modelPin });
 
 export type ModelPin = z.infer<typeof modelPin>;
 export type Models = z.infer<typeof modelsSchema>;

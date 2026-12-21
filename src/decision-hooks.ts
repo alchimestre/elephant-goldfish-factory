@@ -15,7 +15,6 @@ export interface PlanFinding {
   task: Task;
 }
 
-// Called by the plan review step once it exists, once per finding.
 export function decidePlanFinding(context: RunContext, elephant: Elephant, input: PlanFinding): Promise<Decision<OptionOf<"plan_finding">>> {
   const state = `TASK: ${describeTask(input.task)}\n\nFINDING (plan reviewer): ${input.finding}`;
   return decide(context, elephant, { point: "plan_finding", phase: "plan", state });

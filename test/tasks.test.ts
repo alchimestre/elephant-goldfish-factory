@@ -9,7 +9,7 @@ const CONTEXT: TaskListContext = {
 };
 
 function reply(task: object): string {
-  return `Here is the plan.\n\n\`\`\`json\n${JSON.stringify({ tasks: [task] })}\n\`\`\`\n`;
+  return `Here is the plan.\n\n\`\`\`json\n${JSON.stringify({ diff_estimate_lines: 10, tasks: [task] })}\n\`\`\`\n`;
 }
 
 const GOOD_TASK = {
@@ -20,9 +20,15 @@ const GOOD_TASK = {
 };
 
 test("a valid task list parses", () => {
-  const tasks = parseTaskList(reply(GOOD_TASK), CONTEXT);
+  const { tasks, diffEstimateLines } = parseTaskList(reply(GOOD_TASK), CONTEXT);
   assert.equal(tasks.length, 1);
   assert.deepEqual(tasks[0]?.files, GOOD_TASK.files);
+  assert.equal(diffEstimateLines, 10);
+});
+
+test("a task list without a diff estimate is rejected", () => {
+  const noEstimate = `\`\`\`json\n${JSON.stringify({ tasks: [GOOD_TASK] })}\n\`\`\``;
+  assert.throws(() => parseTaskList(noEstimate, CONTEXT), /diff_estimate_lines/);
 });
 
 test("the last fenced json block wins", () => {

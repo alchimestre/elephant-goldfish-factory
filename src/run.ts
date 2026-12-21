@@ -125,6 +125,7 @@ function harnessesFor(env: FactoryEnv, runDir: string): Harnesses {
   return {
     elephant: new HermesHarness({ runDir, pythonLibs: join(env.home, "pylibs") }),
     implementer: pi,
+    planReviewer: pi,
     codeReviewer: pi,
   };
 }

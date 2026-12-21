@@ -14,9 +14,17 @@ const taskSchema = z.strictObject({
   tests: z.array(relativePath).min(1),
 });
 
-const taskListSchema = z.strictObject({ tasks: z.array(taskSchema).min(1) });
+const taskListSchema = z.strictObject({
+  diff_estimate_lines: z.number().int().positive(),
+  tasks: z.array(taskSchema).min(1),
+});
 
 export type Task = z.infer<typeof taskSchema>;
+
+export interface TaskList {
+  tasks: Task[];
+  diffEstimateLines: number;
+}
 
 export interface TaskListContext {
   specAcceptanceIds: ReadonlySet<string>;
@@ -39,16 +47,16 @@ export function extractJsonBlock(reply: string): unknown {
   }
 }
 
-export function parseTaskList(reply: string, context: TaskListContext): Task[] {
+export function parseTaskList(reply: string, context: TaskListContext): TaskList {
   const parsed = taskListSchema.safeParse(extractJsonBlock(reply));
   if (!parsed.success) {
     const problems = parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
     throw new Error(`the task list does not match the schema:\n${problems.join("\n")}`);
   }
-  const { tasks } = parsed.data;
+  const { tasks, diff_estimate_lines } = parsed.data;
   tasks.forEach((task, index) => checkTask(task, index + 1, context));
   checkCoverage(tasks, context.specAcceptanceIds);
-  return tasks;
+  return { tasks, diffEstimateLines: diff_estimate_lines };
 }
 
 function checkTask(task: Task, number: number, context: TaskListContext): void {

@@ -21,6 +21,7 @@ export const JEV_CONFIDENCE_FLOOR = 0.7;
 export const DECISION_STATE_MAX_TOKENS = 16_000;
 export const ESTIMATED_CHARS_PER_TOKEN = 3;
 export const MEMORY_REPLY_ATTEMPTS = 2;
+export const PLAN_REVIEW_ROUNDS = 2;
 export const CODE_REVIEWERS = 3;
 export const REVIEWER_ATTEMPTS = 2;
 export const REVIEW_DIFF_MAX_CHARS = 60_000;

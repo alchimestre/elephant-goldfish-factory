@@ -4,6 +4,7 @@ Reply with the task list as JSON in one fenced `json` block and nothing after it
 
 ```json
 {
+  "diff_estimate_lines": 40,
   "tasks": [
     {
       "title": "short imperative title",
@@ -17,6 +18,7 @@ Reply with the task list as JSON in one fenced `json` block and nothing after it
 
 Rules:
 
+- `diff_estimate_lines` is your estimate of the changed code lines (added plus removed) across all tasks, counting neither test files nor the spec.
 - Each task is small enough for one fresh-context implementer.
 - `files` lists every file the task may touch, including its test files. Paths are relative to the repository root. An implementer that touches any other file fails.
 - `acceptance` lists the acceptance check IDs the task covers, for example `AC-1`.

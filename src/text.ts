@@ -1,5 +1,7 @@
 import { SLUG_MAX_LENGTH } from "./limits.ts";
 
+export const JSON_INDENT = 2;
+
 export function slugify(text: string): string {
   const slug = text
     .toLowerCase()

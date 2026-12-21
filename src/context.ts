@@ -11,6 +11,7 @@ import type { RunReporter } from "./tracker/reporter.ts";
 export interface Harnesses {
   elephant: Harness;
   implementer: Harness;
+  planReviewer: Harness;
   codeReviewer: Harness;
 }
 
