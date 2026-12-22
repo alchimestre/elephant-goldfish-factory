@@ -8,7 +8,7 @@ import { runShutdownHooks } from "./process.ts";
 import { executeRun, resumeRun, type RunInput, type RunResult } from "./run.ts";
 
 const WHOLE_NUMBER = /^\d+$/;
-const USAGE = "usage: factory run --repo <git-ssh-url> --request <file-or-issue-key>\n       factory daemon\n       factory resume <run-id>\n       factory gc\n       factory bench draft --repo <git-ssh-url>\n       factory bench pilot\n       factory bench run --budget <usd>\n       factory bench status";
+const USAGE = "usage: factory run --repo <git-ssh-url> --request <file-or-issue-key>\n       factory daemon\n       factory resume <run-id>\n       factory gc\n       factory bench draft --repo <git-ssh-url>\n       factory bench pilot\n       factory bench run --budget <usd>\n       factory bench status\n       factory bench hard <task>...";
 
 async function main(): Promise<number> {
   const { positionals, values } = parseArgs({
@@ -23,7 +23,7 @@ async function main(): Promise<number> {
     },
   });
   loadDotEnv();
-  if (positionals[0] === "bench") return runBenchCommand(positionals[1], { repo: values.repo, budget: values.budget });
+  if (positionals[0] === "bench") return runBenchCommand(positionals[1], { repo: values.repo, budget: values.budget, tasks: positionals.slice(2) });
   if (positionals[0] === "daemon" || positionals[0] === "run") warnIfBenchStale();
   if (positionals[0] === "daemon") return runDaemon(readFactoryEnv(process.env));
   if (positionals[0] === "gc") return runGc();

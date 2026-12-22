@@ -3,14 +3,16 @@ import { assertRepoListed, readFactoryEnv } from "../env.ts";
 import { draftTaskSet } from "./draft.ts";
 import { PILOT_FILE, TASK_SET_FILE } from "./limits.ts";
 import { runFullBench, runPilot } from "./orchestrate.ts";
+import { runHardTasks } from "./hard.ts";
 import { benchStaleReasons } from "./stale.ts";
 import { assertApproved, readTaskSet, summarizeTaskSet } from "./task-set.ts";
 
-const BENCH_USAGE = "usage: factory bench draft --repo <git-ssh-url> | pilot | run --budget <usd> | status";
+const BENCH_USAGE = "usage: factory bench draft --repo <git-ssh-url> | pilot | run --budget <usd> | status | hard <task>...";
 
 export interface BenchOptions {
   repo?: string;
   budget?: string;
+  tasks?: string[];
 }
 
 export async function runBenchCommand(subcommand: string | undefined, options: BenchOptions): Promise<number> {
@@ -18,6 +20,7 @@ export async function runBenchCommand(subcommand: string | undefined, options: B
   if (subcommand === "draft") return draft(options.repo);
   if (subcommand === "pilot") return pilot();
   if (subcommand === "run") return fullBench(options.budget);
+  if (subcommand === "hard") return hard(options.tasks ?? []);
   console.error(BENCH_USAGE);
   return 2;
 }
@@ -26,6 +29,12 @@ function printStatus(): number {
   const reasons = benchStaleReasons();
   console.log(reasons.length === 0 ? "the goldfish bench is current" : reasons.map((reason) => `stale: ${reason}`).join("\n"));
   return reasons.length === 0 ? 0 : 1;
+}
+
+async function hard(tasks: string[]): Promise<number> {
+  const results = await runHardTasks(readFactoryEnv(process.env), tasks);
+  console.table(results, ["task", "status", "resolved", "costUsd", "minutes", "runId"]);
+  return 0;
 }
 
 async function draft(repo: string | undefined): Promise<number> {
