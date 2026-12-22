@@ -162,10 +162,10 @@ export function rebaseOnto(context: GitContext, commit: string): void {
 const MERGE_TREE_CONFLICT_STATUS = 1;
 
 // A rebase cannot hand its stopped state to a session, so a conflict is committed as a merge of main with its markers in place; the session's resolution is committed on top.
+// The branch is not moved: the caller records the commit first, so a death before the move leaves no marker tree that looks like finished work.
 export function commitConflictMerge(context: GitContext, latestMain: string): { commit: string; files: string[] } {
   const { tree, files } = mergeTree(context, latestMain);
   const commit = git(context, ["commit-tree", tree, "-p", "HEAD", "-p", latestMain, "-m", "Merge main into the run branch"]).trim();
-  git(context, ["reset", "--hard", "--quiet", commit]);
   return { commit, files };
 }
 
@@ -204,12 +204,17 @@ export function pushFastForward(context: GitContext, url: string): void {
   git(context, ["push", "--", url, "HEAD:refs/heads/main"], { network: true });
 }
 
-// A branch rewound by a re-align is replaced, but only if it is still what was read a moment ago.
-export function pushBranch(context: GitContext, url: string, branch: string): void {
+const RUN_BRANCH_PREFIX = "factory/";
+
+// A branch rewound by a re-align is replaced only while the remote still holds the tip the run last saw; anything else is the requester's push, left for the revision path.
+export function pushBranch(context: GitContext, url: string, branch: string, lastSeenTip: string | undefined): "pushed" | "diverged" {
+  if (!branch.startsWith(RUN_BRANCH_PREFIX)) throw new Error(`refusing to push ${branch}: only ${RUN_BRANCH_PREFIX} branches are pushed`);
   const remoteTip = remoteBranchSha(context, url, branch);
   const forward = remoteTip === undefined || isAncestor(context, remoteTip, "HEAD");
-  const lease = forward ? [] : [`--force-with-lease=refs/heads/${branch}:${remoteTip}`];
+  if (!forward && remoteTip !== lastSeenTip) return "diverged";
+  const lease = forward ? [] : [`--force-with-lease=refs/heads/${branch}:${lastSeenTip}`];
   git(context, ["push", ...lease, "--", url, `HEAD:refs/heads/${branch}`], { network: true });
+  return "pushed";
 }
 
 export function remoteBranchSha(context: GitContext, url: string, branch: string): string | undefined {
@@ -217,7 +222,11 @@ export function remoteBranchSha(context: GitContext, url: string, branch: string
   return listing ? listing.split(/\s/)[0] : undefined;
 }
 
-export function fastForwardToRemote(context: GitContext, url: string, branch: string): void {
+export function fetchBranch(context: GitContext, url: string, branch: string): void {
   git(context, ["fetch", "--", url, `refs/heads/${branch}`], { network: true });
+}
+
+export function fastForwardToRemote(context: GitContext, url: string, branch: string): void {
+  fetchBranch(context, url, branch);
   git(context, ["merge", "--ff-only", "FETCH_HEAD"]);
 }

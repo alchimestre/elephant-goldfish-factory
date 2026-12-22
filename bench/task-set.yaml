@@ -1,6 +1,6 @@
 # Review every task. To approve the set, change `approved` to true and commit; an approved set is frozen.
 version: 1
-approved: false
+approved: true
 fixture:
   repo: git@github.com:alchimestre/egf-fixture-ts.git
   commit: 964b9a1fb9f7ad64ba04ee1e761c06f2887d0a8c

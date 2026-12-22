@@ -88,10 +88,13 @@ function startRedo(context: RunContext, latestMain: string): void {
   const { state } = context;
   const caps = new RunCaps(state);
   if (caps.left("merge_redos") <= 0) throw new GiveUpError("merge", `main moved again after ${caps.used("merge_redos")} redos; the redo cap is spent`);
-  caps.take("merge_redos");
-  forgetConflict(context);
-  state.set(REDO_REVIEWERS_KEY, rebaseTouchesDiff(context, latestMain) ? FLAG_ON : FLAG_OFF);
-  state.set(REDO_MAIN_KEY, latestMain);
+  const reviewersFlag = rebaseTouchesDiff(context, latestMain) ? FLAG_ON : FLAG_OFF;
+  context.db.transaction(() => {
+    caps.take("merge_redos");
+    forgetConflict(context);
+    state.set(REDO_REVIEWERS_KEY, reviewersFlag);
+    state.set(REDO_MAIN_KEY, latestMain);
+  });
   log(`main moved before the merge: redo ${caps.used("merge_redos")} of ${CAP_LIMITS.merge_redos}`);
 }
 

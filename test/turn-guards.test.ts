@@ -5,7 +5,7 @@ import { RunClock } from "../src/clock.ts";
 import { recordTurn } from "../src/context.ts";
 import { GiveUpError, ParkedError } from "../src/errors.ts";
 import type { TurnResult } from "../src/harness/harness.ts";
-import { MS_PER_HOUR, MS_PER_MINUTE, RUN_DEADLINE_MS } from "../src/limits.ts";
+import { MAX_CONSECUTIVE_USAGE_PARKS, MS_PER_HOUR, MS_PER_MINUTE, RUN_DEADLINE_MS } from "../src/limits.ts";
 import { RunState } from "../src/run-state.ts";
 import { cleanUp, okTurn, runFixture } from "./support/run-fixture.ts";
 
@@ -62,6 +62,15 @@ test("the deadline counts active time only: a restart skips the time the run was
   assert.throws(() => assertWithinDeadline(context.db, "run-1", "evaluate", () => now), (error: unknown) => error instanceof GiveUpError && error.phase === "evaluate" && /deadline/.test(error.message));
 });
 
+test("the memory update runs past the deadline, as it runs past the budget reserve", () => {
+  const { context } = runFixture();
+  let now = 0;
+  new RunClock(new RunState(context.db, "run-1"), () => now).restart();
+  now += RUN_DEADLINE_MS + PAST_DEADLINE_MS;
+  assert.doesNotThrow(() => assertWithinDeadline(context.db, "run-1", "memory", () => now));
+  assert.throws(() => assertWithinDeadline(context.db, "run-1", "evaluate", () => now), GiveUpError);
+});
+
 test("two harness crashes in a row on one phase give the run up", () => {
   const { context } = runFixture();
   record(context, failed());
@@ -76,6 +85,21 @@ test("a good turn or a timeout between two crashes breaks the streak, and anothe
   record(context, okTurn("", "killed"));
   record(context, failed());
   record(context, failed(), "plan");
+});
+
+test("usage-limit errors with no good turn between them park only up to the cap, then give the run up", () => {
+  const { context } = runFixture();
+  const usageLimited = () => record(context, failed("429 rate limit"));
+  for (let park = 1; park <= MAX_CONSECUTIVE_USAGE_PARKS; park += 1) assert.throws(usageLimited, ParkedError);
+  assert.throws(usageLimited, (error: unknown) => error instanceof GiveUpError && /usage-limit error/.test(error.message));
+});
+
+test("a turn that is not a usage-limit error resets the count of consecutive parks", () => {
+  const { context } = runFixture();
+  const usageLimited = () => record(context, failed("429 rate limit"));
+  for (let park = 1; park <= MAX_CONSECUTIVE_USAGE_PARKS; park += 1) assert.throws(usageLimited, ParkedError);
+  record(context, okTurn());
+  assert.throws(usageLimited, ParkedError);
 });
 
 test("a usage-limit error parks the run instead of counting as a crash, and flags the elephant's turn for discard", () => {

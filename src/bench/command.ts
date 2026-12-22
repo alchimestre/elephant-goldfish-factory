@@ -42,7 +42,7 @@ async function pilot(): Promise<number> {
   assertApproved(set);
   const report = await runPilot(readFactoryEnv(process.env), set);
   const lines = Object.entries(report.perConfigurationUsd).map(([key, usd]) => `${key}: $${usd.toFixed(2)}`);
-  console.log(`${lines.join("\n")}\nproposed bench budget: $${report.totalUsd.toFixed(2)}; approve it with: factory bench run --budget <usd>`);
+  console.log(`${lines.join("\n")}\nprojected total: $${report.totalUsd.toFixed(2)}\nproposed bench budget: $${report.budgetUsd.toFixed(2)}; approve it with: factory bench run --budget <usd>`);
   return 0;
 }
 

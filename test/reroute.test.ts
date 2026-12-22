@@ -6,9 +6,9 @@ import { RunCaps } from "../src/caps.ts";
 import type { Spec } from "../src/context.ts";
 import { buildReport } from "../src/evaluate-report.ts";
 import { GiveUpError } from "../src/errors.ts";
-import { headSha } from "../src/git.ts";
+import { git, headSha } from "../src/git.ts";
 import { readTaskList, TASK_LIST_FILE } from "../src/phases/plan.ts";
-import { routeBlockedEvaluate, routeNote } from "../src/reroute.ts";
+import { baseCommit, routeBlockedEvaluate, routeNote } from "../src/reroute.ts";
 import type { Task } from "../src/tasks.ts";
 import { cleanUp, fakeElephant, runFixture, SPEC_PATH, SPEC_TEXT, stubJev } from "./support/run-fixture.ts";
 
@@ -68,6 +68,21 @@ test("a re-align withdraws the approval of the spec it replaces, so the new spec
   stubJev(["re_align"]);
   await routeBlockedEvaluate(context, elephant, SPEC, BLOCKED);
   assert.equal(context.state.specApproved(), false);
+});
+
+test("the base is where the branch meets the main Evaluate synced with, even when a conflict merge left the spec commit on the old main", () => {
+  const { context, baseSha, specSha } = setup();
+  assert.equal(baseCommit(context), baseSha);
+  git(context.git, ["checkout", "-q", "--detach", baseSha]);
+  writeFileSync(join(context.worktree, "main-only.txt"), "main moved\n");
+  git(context.git, ["add", "-A"]);
+  git(context.git, ["commit", "-q", "-m", "main moved"]);
+  const newMain = headSha(context.git);
+  const tree = git(context.git, ["rev-parse", `${specSha}^{tree}`]).trim();
+  const merged = git(context.git, ["commit-tree", tree, "-p", specSha, "-p", newMain, "-m", "Merge main"]).trim();
+  git(context.git, ["reset", "-q", "--hard", merged]);
+  context.state.recordEvaluateBase(newMain);
+  assert.equal(baseCommit(context), newMain);
 });
 
 test("with every route's cap spent only give-up is left, taken without asking Jev", async () => {

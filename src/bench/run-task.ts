@@ -6,7 +6,7 @@ import { dockerBackend } from "../container.ts";
 import { changedFilesSince, cloneLocal, git, resetTo, type GitContext } from "../git.ts";
 import type { PiHarness } from "../harness/pi.ts";
 import type { TurnResult } from "../harness/harness.ts";
-import { CODE_REVIEWERS, IMPLEMENTER_TIMEOUT_MS, REVIEWER_ATTEMPTS, REVIEWER_TIMEOUT_MS } from "../limits.ts";
+import { CODE_REVIEWERS, IMPLEMENTER_MAX_TURNS, IMPLEMENTER_TIMEOUT_MS, REVIEWER_ATTEMPTS, REVIEWER_MAX_TURNS, REVIEWER_TIMEOUT_MS } from "../limits.ts";
 import type { ModelPin } from "../models.ts";
 import { parseVerdict, type CheckVerdict } from "../review.ts";
 import { parseFindings, type ReviewFinding } from "../plan-review.ts";
@@ -39,6 +39,13 @@ interface Workspace {
   specPath: string;
 }
 
+interface SessionRequest {
+  role: string;
+  prompt: string;
+  timeoutMs: number;
+  maxTurns: number;
+}
+
 const CONTAINER_NAME_BYTES = 4;
 const NO_SSH = "";
 
@@ -47,7 +54,7 @@ export async function runTask(bench: BenchEnv, configuration: BenchConfiguration
   try {
     const workspace = openWorkspace(bench, dir, item.task.id);
     const outcome = await outcomeOf(bench, configuration.candidate.pin, item, workspace, cap);
-    return { config: configuration.key, task: item.task.id, kind: item.kind, rep, costUsd: cap.spentUsd, capped: cap.exceeded, ...outcome };
+    return { config: configuration.key, task: item.task.id, kind: item.kind, rep, costUsd: cap.spentUsd, capped: cap.exceeded, maxTurns: cap.maxTurns, longestMs: cap.longestMs, ...outcome };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -79,11 +86,12 @@ function commitAll(workspace: Workspace, message: string): string {
   return git(workspace.git, ["rev-parse", "HEAD"]).trim();
 }
 
-async function runSession(bench: BenchEnv, pin: ModelPin, workspace: Workspace, request: { role: string; prompt: string; timeoutMs: number }, cap: CostCap): Promise<TurnResult> {
+async function runSession(bench: BenchEnv, pin: ModelPin, workspace: Workspace, request: SessionRequest, cap: CostCap): Promise<TurnResult> {
   const session = bench.pi.start({ worktree: workspace.worktree, pin, token: bench.token, roleFile: roleFilePath(request.role) });
   const onEvent = cap.watch(() => void session.kill());
-  const turn = await session.send(request.prompt, { timeoutMs: request.timeoutMs, onEvent });
+  const turn = await session.send(request.prompt, { timeoutMs: request.timeoutMs, maxTurns: request.maxTurns, maxCostUsd: cap.remainingUsd, onEvent });
   await session.close();
+  cap.noteSession(turn);
   return turn;
 }
 
@@ -100,7 +108,7 @@ async function implement(bench: BenchEnv, pin: ModelPin, task: ImplementerTask, 
     test_command: config.test_command,
     feedback: "",
   });
-  const turn = await runSession(bench, pin, workspace, { role: "implementer", prompt, timeoutMs: IMPLEMENTER_TIMEOUT_MS }, cap);
+  const turn = await runSession(bench, pin, workspace, { role: "implementer", prompt, timeoutMs: IMPLEMENTER_TIMEOUT_MS, maxTurns: IMPLEMENTER_MAX_TURNS }, cap);
   if (turn.status !== "ok") return { passed: false };
   const changed = changedFilesSince(workspace.git, base);
   const outside = changesOutsideTask(changed, allowedChanges(task, config));
@@ -118,7 +126,7 @@ async function planReview(bench: BenchEnv, pin: ModelPin, task: PlanReviewTask, 
     acceptance_ids: [...acceptanceIdsIn(task.spec)].join(", "),
     task_list: JSON.stringify({ tasks: task.task_list }, null, JSON_INDENT),
   });
-  const request = { role: "plan-reviewer", prompt, timeoutMs: REVIEWER_TIMEOUT_MS };
+  const request = { role: "plan-reviewer", prompt, timeoutMs: REVIEWER_TIMEOUT_MS, maxTurns: REVIEWER_MAX_TURNS };
   const findings = await firstUsable(cap, async (): Promise<ReviewFinding[] | undefined> => {
     const turn = await runSession(bench, pin, workspace, request, cap);
     return turn.status === "ok" ? tryParse(() => parseFindings(turn.summary, task.task_list.length)) : undefined;
@@ -140,7 +148,7 @@ async function codeReview(bench: BenchEnv, pin: ModelPin, task: CodeReviewTask, 
     changed_files: bulletList(task.files.map((file) => file.path)),
     diff: git(workspace.git, ["diff", "--no-ext-diff", base, head]),
   });
-  const request = { role: "code-reviewer", prompt, timeoutMs: REVIEWER_TIMEOUT_MS };
+  const request = { role: "code-reviewer", prompt, timeoutMs: REVIEWER_TIMEOUT_MS, maxTurns: REVIEWER_MAX_TURNS };
   const verdicts: (CheckVerdict[] | undefined)[] = [];
   for (let reviewer = 1; reviewer <= CODE_REVIEWERS && !cap.exceeded; reviewer += 1) {
     verdicts.push(await firstUsable(cap, () => codeVerdict(bench, pin, workspace, { request, ids: task.acceptance, head }, cap)));
@@ -152,7 +160,7 @@ async function codeReview(bench: BenchEnv, pin: ModelPin, task: CodeReviewTask, 
 }
 
 // The sandbox blocks pushes, not commits, so a reviewer's commit is undone by returning to the head.
-async function codeVerdict(bench: BenchEnv, pin: ModelPin, workspace: Workspace, review: { request: { role: string; prompt: string; timeoutMs: number }; ids: string[]; head: string }, cap: CostCap): Promise<CheckVerdict[] | undefined> {
+async function codeVerdict(bench: BenchEnv, pin: ModelPin, workspace: Workspace, review: { request: SessionRequest; ids: string[]; head: string }, cap: CostCap): Promise<CheckVerdict[] | undefined> {
   const turn = await runSession(bench, pin, workspace, review.request, cap);
   resetTo(workspace.git, review.head, false);
   return turn.status === "ok" ? tryParse(() => parseVerdict(turn.summary, review.ids, workspace.worktree)) : undefined;

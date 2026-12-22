@@ -3,11 +3,11 @@ import type { RunBase, RunContext } from "./context.ts";
 import { FactoryDb } from "./db.ts";
 import type { FactoryEnv } from "./env.ts";
 import { GiveUpError, ParkedError } from "./errors.ts";
-import { headSha, pushBranch, remoteBranchSha, type GitContext } from "./git.ts";
+import { fastForwardToRemote, fetchBranch, filesChangedBetween, headSha, pushBranch, remoteBranchSha, resetTo, type GitContext } from "./git.ts";
 import { CAP_LIMITS, RunCaps } from "./caps.ts";
 import { log } from "./log.ts";
 import { parkedRunsFor, RunState } from "./run-state.ts";
-import { commentsSince, isCanceled, latestFeedId, moveToSpecReview, trackerApis, type TrackerApis } from "./tracker/review.ts";
+import { isCanceled, latestFeedId, moveToSpecReview, requesterCommentsSince, trackerApis, type TrackerApis } from "./tracker/review.ts";
 
 const BEFORE_FIRST_FEED_ENTRY = 0;
 const SPEC_REVIEW_PARKED = "the spec waits for review";
@@ -21,6 +21,7 @@ export type Verdict = { kind: "approved" } | { kind: "revise"; feedback: string 
 export interface ParkedRun {
   id: string;
   issueId: number;
+  parkingAgentRunId: number;
 }
 
 export interface ReviewTarget {
@@ -31,13 +32,40 @@ export interface ReviewTarget {
   branch: string;
 }
 
-export async function awaitSpecApproval(context: RunContext, branch: string): Promise<void> {
-  if (!context.config.align_gate || context.state.specApproved()) return;
-  pushBranch(context.git, context.repoUrl, branch);
+// Returns "align" when the requester pushed to the branch while the run was running: their edits are taken in as a revision instead of being overwritten.
+export async function awaitSpecApproval(context: RunContext, branch: string): Promise<"align" | undefined> {
+  if (!context.config.align_gate || context.state.specApproved()) return undefined;
+  if (pushBranch(context.git, context.repoUrl, branch, context.state.parkedSha()) === "diverged") return reviseFromBranch(context, branch);
   context.state.recordParkedSha(headSha(context.git));
   await moveToSpecReview(trackerApis(context.env), issueIdOf(context.state));
   log(`run ${context.id}: parked for spec review on ${branch}`);
   throw new ParkedError("align", "spec_review", SPEC_REVIEW_PARKED, { round: context.state.specRounds() });
+}
+
+type ReviewedRun = Pick<RunContext, "id" | "db" | "git" | "repoUrl" | "state">;
+
+function reviseFromBranch(context: ReviewedRun, branch: string): "align" {
+  fetchBranch(context.git, context.repoUrl, branch);
+  assertOnlySpecEdited(context, "FETCH_HEAD");
+  resetTo(context.git, "FETCH_HEAD", false);
+  context.state.recordParkedSha(headSha(context.git));
+  context.state.requestRevision(SPEC_EDITED_FEEDBACK);
+  log(`run ${context.id}: the requester pushed to ${branch} while the run was running; revising from their branch`);
+  return "align";
+}
+
+export function acceptRequesterEdits(context: ReviewedRun, branch: string): void {
+  fastForwardToRemote(context.git, context.repoUrl, branch);
+  assertOnlySpecEdited(context, headSha(context.git));
+}
+
+// The factory's deploy key merges whatever the branch holds, so what the requester pushed must be an edit of the spec and nothing else.
+function assertOnlySpecEdited(context: ReviewedRun, tip: string): void {
+  const parked = context.state.parkedSha();
+  if (!parked) throw new GiveUpError("align", "the run recorded no parked commit to compare the requester's edits with");
+  const specPath = context.db.getRun(context.id)?.specPath;
+  const others = filesChangedBetween(context.git, parked, tip).filter((path) => path !== specPath);
+  if (others.length > 0) throw new GiveUpError("align", `the requester's pushed commits change files other than the spec: ${others.join(", ")}`);
 }
 
 // A parked run keeps the first marker: a re-park after a crash must not move it past the requester's answer.
@@ -61,7 +89,7 @@ export function verdictOf(comments: readonly string[], specEdited: boolean): Ver
 export async function reviewVerdict(target: ReviewTarget): Promise<Verdict> {
   const { reader } = trackerApis(target.env);
   const marker = target.state.specReviewMarker() ?? BEFORE_FIRST_FEED_ENTRY;
-  const comments = await commentsSince(reader, issueIdOf(target.state), marker);
+  const comments = await requesterCommentsSince(reader, issueIdOf(target.state), marker);
   const specEdited = remoteBranchSha(target.git, target.repoUrl, target.branch) !== target.state.parkedSha();
   return verdictOf(comments, specEdited);
 }
@@ -77,8 +105,8 @@ export function applyVerdict(state: RunState, verdict: Verdict): void {
 
 export function parkedRuns(db: FactoryDb): ParkedRun[] {
   return parkedRunsFor(db, "spec_review").flatMap((run) => {
-    const issueId = new RunState(db, run.id).agentRun()?.issueId;
-    return issueId === undefined ? [] : [{ id: run.id, issueId }];
+    const agentRun = new RunState(db, run.id).agentRun();
+    return agentRun === undefined ? [] : [{ id: run.id, issueId: agentRun.issueId, parkingAgentRunId: agentRun.id }];
   });
 }
 

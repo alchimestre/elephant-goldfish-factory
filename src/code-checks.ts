@@ -40,6 +40,25 @@ export function testRemovals(diff: readonly FileDiff[], testGlobs: readonly stri
   return problems;
 }
 
+const CONFLICT_MARKER_LINE = /^(<{7,}|>{7,}|={7,})( |$)/;
+const DIFF_FILE_HEADER = "diff --git ";
+const DIFF_NEW_PATH_HEADER = "+++ ";
+const DIFF_HUNK_HEADER = "@@";
+
+// Lines the diff adds that look like merge conflict markers, from a patch made with `git diff`.
+export function addedConflictMarkers(patch: string): string[] {
+  const found: string[] = [];
+  let path = "";
+  let inHeader = false;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith(DIFF_FILE_HEADER)) inHeader = true;
+    else if (inHeader && line.startsWith(DIFF_NEW_PATH_HEADER)) path = line.slice(DIFF_NEW_PATH_HEADER.length);
+    else if (line.startsWith(DIFF_HUNK_HEADER)) inHeader = false;
+    else if (!inHeader && line.startsWith("+") && CONFLICT_MARKER_LINE.test(line.slice(1))) found.push(`${path}: ${line.slice(1)}`);
+  }
+  return found;
+}
+
 export function acceptanceIdsNotNamed(required: Iterable<string>, testTexts: readonly string[]): string[] {
   const named = new Set(testTexts.flatMap((text) => [...acceptanceIdsIn(text)]));
   return [...new Set(required)].filter((id) => !named.has(id));

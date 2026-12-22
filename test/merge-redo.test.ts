@@ -5,15 +5,16 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { parseFactoryConfig } from "../src/config.ts";
 import type { CommandOutput } from "../src/container.ts";
-import type { RunContext, Spec } from "../src/context.ts";
+import type { Elephant, RunContext, Spec } from "../src/context.ts";
 import { FactoryDb } from "../src/db.ts";
 import { GiveUpError } from "../src/errors.ts";
-import { EMPTY_EXTENSIONS, activateExtensions } from "../src/extensions/set.ts";
+import { EMPTY_EXTENSIONS, activateExtensions, activeExtensions } from "../src/extensions/set.ts";
 import { git, headSha, headTree, type GitContext } from "../src/git.ts";
 import type { Harness, TurnResult } from "../src/harness/harness.ts";
 import { loadModels } from "../src/models.ts";
 import { evaluatePhase, type EvaluateRerun } from "../src/phases/evaluate.ts";
 import { mergePhase } from "../src/phases/merge.ts";
+import { evaluateStep } from "../src/run.ts";
 import { RunState } from "../src/run-state.ts";
 import type { Task } from "../src/tasks.ts";
 
@@ -85,6 +86,8 @@ function setup(implement: (worktree: string) => void = () => {}): Fixture {
   activateExtensions({ ...EMPTY_EXTENSIONS, sandbox: { owner: "test", value: { ensureImage: async () => {}, install: async () => PASSED, test: async () => (suiteHook(), PASSED) } } }, root);
   const db = new FactoryDb(join(root, "factory.sqlite"));
   db.createRun({ id: "run-1", repoUrl: origin, requestKey: "EGF-1", requestTitle: "Add clamp" });
+  db.updateRun("run-1", { specPath: SPEC.path });
+  writeFileSync(join(root, "tasks.json"), JSON.stringify({ diff_estimate_lines: 5, tasks: [TASK] }));
   closers.push(() => db.close());
   const context = {
     id: "run-1",
@@ -98,7 +101,7 @@ function setup(implement: (worktree: string) => void = () => {}): Fixture {
     env: { anthropicToken: "unused" },
     config: parseFactoryConfig(CONFIG_TEXT),
     request: { key: "EGF-1", title: "Add clamp", body: "" },
-    reporter: { assertNotCanceled() {} },
+    reporter: { assertNotCanceled() {}, phase() {} },
     harnesses,
   } as unknown as RunContext;
   const upstream = join(root, "upstream");
@@ -161,6 +164,18 @@ test("a commit made after Evaluate passed is refused at the merge", async () => 
   await fixture.evaluateFirst();
   writeFileSync(join(fixture.context.worktree, "src/numbers.ts"), `${BRANCH_NUMBERS}// added by an after hook\n`);
   git(fixture.context.git, ["commit", "-q", "-am", "after hook"]);
+  await assert.rejects(() => mergePhase(fixture.context, SPEC, fixture.reevaluate), (error: unknown) => error instanceof GiveUpError && error.phase === "merge" && /changed after Evaluate/.test(error.message));
+});
+
+test("a commit made by an after-Evaluate hook is refused at the merge", async () => {
+  const fixture = setup();
+  const commitAfterEvaluate = ({ worktree }: { worktree: string }) => {
+    writeFileSync(join(worktree, "src/numbers.ts"), `${BRANCH_NUMBERS}// added by an after hook\n`);
+    git({ cwd: worktree, sshCommand: "" }, ["commit", "-q", "-am", "after hook"]);
+  };
+  const hook = { phase: "evaluate", when: "after", run: commitAfterEvaluate } as const;
+  activateExtensions({ ...activeExtensions(), hooks: [{ owner: "test", value: hook }] }, fixture.context.dir);
+  assert.equal(await evaluateStep(fixture.context, {} as Elephant), "merge");
   await assert.rejects(() => mergePhase(fixture.context, SPEC, fixture.reevaluate), (error: unknown) => error instanceof GiveUpError && error.phase === "merge" && /changed after Evaluate/.test(error.message));
 });
 

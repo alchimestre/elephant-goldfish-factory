@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acceptanceIdsNotNamed, codeLinesChanged, filesOutsideTaskList, protectedPathChanges, testRemovals } from "../src/code-checks.ts";
+import { acceptanceIdsNotNamed, addedConflictMarkers, codeLinesChanged, filesOutsideTaskList, protectedPathChanges, testRemovals } from "../src/code-checks.ts";
 import { parseFactoryConfig } from "../src/config.ts";
 import type { FileDiff } from "../src/git.ts";
 import type { Task } from "../src/tasks.ts";
@@ -22,6 +22,28 @@ const TASKS: Task[] = [
 ];
 
 const file = (path: string, added: number, removed = 0, deleted = false): FileDiff => ({ path, added, removed, deleted });
+
+test("a patch's added conflict markers are listed with their file, whatever the marker length", () => {
+  const patch = [
+    "diff --git a.md a.md",
+    "--- a.md",
+    "+++ a.md",
+    "@@ -1 +1,5 @@",
+    "+<<<<<<<<< ours",
+    "+text",
+    "+========",
+    "+>>>>>>>>",
+    " >>>>>>> a context line is not added",
+    "-<<<<<<< a removed line is not added",
+    "+==not a marker",
+    "diff --git b.md b.md",
+    "--- b.md",
+    "+++ b.md",
+    "@@ -0,0 +1 @@",
+    "+=======",
+  ].join("\n");
+  assert.deepEqual(addedConflictMarkers(patch), ["a.md: <<<<<<<<< ours", "a.md: ========", "a.md: >>>>>>>>", "b.md: ======="]);
+});
 
 test("files outside the task list are reported; the spec is allowed", () => {
   const outside = filesOutsideTaskList([SPEC, "src/numbers.ts", "src/other.ts"], TASKS, CONFIG, SPEC);

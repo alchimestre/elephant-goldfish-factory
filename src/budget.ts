@@ -17,7 +17,9 @@ export function assertWithinBudget(db: FactoryDb, runId: string, budgetUsd: numb
   }
 }
 
+// Like the budget reserve, the memory update that closes a run is exempt: a run that gave up on the deadline still records what it learned.
 export function assertWithinDeadline(db: FactoryDb, runId: string, phase: Phase, now: () => number = Date.now): void {
+  if (phase === "memory") return;
   const elapsed = new RunClock(new RunState(db, runId), now).elapsedMs();
   if (elapsed >= RUN_DEADLINE_MS) {
     throw new GiveUpError(phase, `the run deadline passed: ${Math.round(elapsed / MS_PER_MINUTE)} active minutes of ${RUN_DEADLINE_MS / MS_PER_MINUTE}`);

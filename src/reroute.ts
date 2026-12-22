@@ -5,8 +5,9 @@ import type { Elephant, RunBase, RunContext, Spec } from "./context.ts";
 import { decideNonMergeRoute } from "./decision-hooks.ts";
 import { renderReport, type EvaluateReport } from "./evaluate-report.ts";
 import { GiveUpError } from "./errors.ts";
-import { git, resetTo } from "./git.ts";
+import { git, mergeBase, resetTo } from "./git.ts";
 import type { Reroute } from "./phases/implement.ts";
+import { writeTaskFile } from "./phases/plan.ts";
 import { reworkPhase } from "./phases/rework.ts";
 import { restoreWorktree } from "./resume.ts";
 
@@ -29,10 +30,11 @@ export async function routeBlockedEvaluate(context: RunContext, elephant: Elepha
   const { choice } = await decideNonMergeRoute(context, elephant, { evaluateReport, options });
   if (choice === "give_up") throw new GiveUpError("evaluate", report.summary);
   if (choice !== "rework") return applyReroute(context, choice, evaluateReport);
-  await reworkPhase(context, elephant, spec, evaluateReport);
+  const reworked = await reworkPhase(context, elephant, spec, evaluateReport);
   context.db.transaction(() => {
     new RunCaps(context.state).take("rework_rounds");
     context.state.completeStep("plan");
+    writeTaskFile(context.dir, reworked);
   });
   return "implement";
 }
@@ -62,7 +64,10 @@ export function specCommit(context: RunContext): string {
   return found;
 }
 
+// A conflict merge leaves the spec commit's parent at the old main, so once Evaluate synced with a newer main the base is where the branch meets it.
 export function baseCommit(context: RunContext): string {
+  const evaluatedBase = context.state.evaluateBase();
+  if (evaluatedBase) return mergeBase(context.git, "HEAD", evaluatedBase);
   return git(context.git, ["rev-parse", `${specCommit(context)}^`]).trim();
 }
 

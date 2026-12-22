@@ -1,0 +1,180 @@
+{
+  "sessionLimits": {
+    "rule": "Per role, the limit is 5x the largest value any pilot session of that role used (the pilot runs only the easiest task of each kind): turns as a whole number, wall-clock rounded up to a whole minute.",
+    "implementer": {
+      "observedMaxTurns": 6,
+      "observedLongestMs": 20820,
+      "maxTurns": 30,
+      "timeoutMs": 120000
+    },
+    "reviewer": {
+      "observedMaxTurns": 3,
+      "observedLongestMs": 9632,
+      "maxTurns": 15,
+      "timeoutMs": 60000
+    }
+  },
+  "runs": [
+    {
+      "config": "implementer/haiku-5-5-low",
+      "task": "impl-01",
+      "kind": "implement",
+      "rep": 1,
+      "costUsd": 0.001968115,
+      "capped": false,
+      "maxTurns": 4,
+      "longestMs": 12068,
+      "passed": true
+    },
+    {
+      "config": "implementer/haiku-5-5-medium",
+      "task": "impl-01",
+      "kind": "implement",
+      "rep": 1,
+      "costUsd": 0.002334985,
+      "capped": false,
+      "maxTurns": 4,
+      "longestMs": 13815,
+      "passed": true
+    },
+    {
+      "config": "reviewer/haiku-5-5-low",
+      "task": "plan-01",
+      "kind": "plan-review",
+      "rep": 1,
+      "costUsd": 0.00060911,
+      "capped": false,
+      "maxTurns": 2,
+      "longestMs": 3414,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    },
+    {
+      "config": "reviewer/haiku-5-5-medium",
+      "task": "plan-01",
+      "kind": "plan-review",
+      "rep": 1,
+      "costUsd": 0.0006991300000000001,
+      "capped": false,
+      "maxTurns": 2,
+      "longestMs": 3998,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    },
+    {
+      "config": "implementer/haiku-5-5-high",
+      "task": "impl-01",
+      "kind": "implement",
+      "rep": 1,
+      "costUsd": 0.00282808,
+      "capped": false,
+      "maxTurns": 6,
+      "longestMs": 18980,
+      "passed": true
+    },
+    {
+      "config": "implementer/sonnet-5-5-low",
+      "task": "impl-01",
+      "kind": "implement",
+      "rep": 1,
+      "costUsd": 0.042475700000000005,
+      "capped": false,
+      "maxTurns": 6,
+      "longestMs": 20820,
+      "passed": true
+    },
+    {
+      "config": "reviewer/haiku-5-5-high",
+      "task": "plan-01",
+      "kind": "plan-review",
+      "rep": 1,
+      "costUsd": 0.00085916,
+      "capped": false,
+      "maxTurns": 3,
+      "longestMs": 6039,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    },
+    {
+      "config": "reviewer/sonnet-5-5-low",
+      "task": "plan-01",
+      "kind": "plan-review",
+      "rep": 1,
+      "costUsd": 0.0134473,
+      "capped": false,
+      "maxTurns": 2,
+      "longestMs": 5579,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    },
+    {
+      "config": "reviewer/haiku-5-5-low",
+      "task": "code-01",
+      "kind": "code-review",
+      "rep": 1,
+      "costUsd": 0.0025159949999999996,
+      "capped": false,
+      "maxTurns": 2,
+      "longestMs": 6303,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    },
+    {
+      "config": "reviewer/haiku-5-5-medium",
+      "task": "code-01",
+      "kind": "code-review",
+      "rep": 1,
+      "costUsd": 0.00234502,
+      "capped": false,
+      "maxTurns": 2,
+      "longestMs": 7329,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    },
+    {
+      "config": "reviewer/sonnet-5-5-low",
+      "task": "code-01",
+      "kind": "code-review",
+      "rep": 1,
+      "costUsd": 0.023327900000000006,
+      "capped": false,
+      "maxTurns": 2,
+      "longestMs": 5820,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    },
+    {
+      "config": "reviewer/haiku-5-5-high",
+      "task": "code-01",
+      "kind": "code-review",
+      "rep": 1,
+      "costUsd": 0.0029678250000000003,
+      "capped": false,
+      "maxTurns": 2,
+      "longestMs": 9632,
+      "defects": 1,
+      "caught": 1,
+      "raised": true
+    }
+  ],
+  "perConfigurationUsd": {
+    "implementer/haiku-5-5-low": 0.12,
+    "implementer/haiku-5-5-medium": 0.15,
+    "reviewer/haiku-5-5-low": 0.19,
+    "reviewer/haiku-5-5-medium": 0.19,
+    "implementer/haiku-5-5-high": 0.17,
+    "implementer/sonnet-5-5-low": 2.55,
+    "reviewer/haiku-5-5-high": 0.23,
+    "reviewer/sonnet-5-5-low": 2.21
+  },
+  "totalUsd": 5.81,
+  "budgetRule": "The budget is the costliest configuration's projected cost times the number of configurations (each gets an even share), times 2: the pilot ran only the first task of each kind, so a configuration's real cost can exceed its projection.",
+  "budgetUsd": 40.8
+}

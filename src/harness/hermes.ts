@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { hermesSessionEnv } from "../session-env.ts";
-import { commandLineOf, onShutdown, startProcess, type ProcessHandle, type ProcessResult } from "../process.ts";
+import { commandLineOf, onShutdown, processStartTime, startProcess, type ProcessHandle, type ProcessResult } from "../process.ts";
 import { NO_USAGE, readSessionTotals, usageDelta, type UsageTotals } from "./hermes-usage.ts";
 import { GIT_LOCAL_TIMEOUT_MS, SPEND_POLL_MS } from "../limits.ts";
 import type { Harness, HarnessSession, SendOptions, SessionSpec, TurnResult } from "./harness.ts";
@@ -53,20 +53,48 @@ const usageFileSchema = z.object({
 
 type UsageFile = z.infer<typeof usageFileSchema>;
 const pidFileSchema = z.object({ pid: z.number() });
+const gatewayStartSchema = z.object({ pid: z.number(), startedAt: z.string() });
 
-// The pid file outlives the gateway; a pid that now runs something else is left alone.
 const GATEWAY_COMMAND_MARK = "hermes";
+const GATEWAY_START_FILE = "gateway.start";
 
+// The pid file outlives the gateway, and its pid may now belong to another process, even another run's gateway.
+// The start time recorded beside it in a sidecar tells the two apart; a gateway not yet recorded is known only by its command line.
 export function stopGateway(hermesHome: string): number | undefined {
   const pidFile = join(hermesHome, "gateway.pid");
   if (!existsSync(pidFile)) return undefined;
   try {
     const { pid } = pidFileSchema.parse(JSON.parse(readFileSync(pidFile, "utf8")));
-    if (!commandLineOf(pid)?.includes(GATEWAY_COMMAND_MARK)) return undefined;
+    if (!isRecordedGateway(hermesHome, pid)) return undefined;
     process.kill(pid, "SIGTERM");
     return pid;
   } catch {
     return undefined;
+  }
+}
+
+function isRecordedGateway(hermesHome: string, pid: number): boolean {
+  const recorded = readGatewayStart(hermesHome);
+  if (recorded?.pid === pid) return processStartTime(pid) === recorded.startedAt;
+  return commandLineOf(pid)?.includes(GATEWAY_COMMAND_MARK) === true;
+}
+
+function readGatewayStart(hermesHome: string): z.infer<typeof gatewayStartSchema> | undefined {
+  try {
+    return gatewayStartSchema.parse(JSON.parse(readFileSync(join(hermesHome, GATEWAY_START_FILE), "utf8")));
+  } catch {
+    return undefined;
+  }
+}
+
+// Called while the gateway runs, so the start time is the gateway's own.
+export function recordGatewayStart(hermesHome: string): void {
+  try {
+    const { pid } = pidFileSchema.parse(JSON.parse(readFileSync(join(hermesHome, "gateway.pid"), "utf8")));
+    const startedAt = processStartTime(pid);
+    if (startedAt && commandLineOf(pid)?.includes(GATEWAY_COMMAND_MARK)) writeFileSync(join(hermesHome, GATEWAY_START_FILE), JSON.stringify({ pid, startedAt }));
+  } catch {
+    // no gateway is running
   }
 }
 
@@ -139,6 +167,7 @@ class HermesSession implements HarnessSession {
     });
     const endWatch = this.#watchSpend(options.maxCostUsd);
     const result = await this.#current.result;
+    recordGatewayStart(this.#hermesHome);
     const crossedBudget = endWatch();
     const usage = existsSync(usageFile) ? usageFileSchema.parse(JSON.parse(readFileSync(usageFile, "utf8"))) : undefined;
     this.#sessionId ??= usage?.session_id ?? undefined;

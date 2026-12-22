@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { changedFilesSince, commitSnapshot, deployKeySshCommand, diffFiles, git, headSha, resetTo, type GitContext } from "../src/git.ts";
+import { changedFilesSince, commitConflictMerge, commitSnapshot, deployKeySshCommand, diffFiles, git, headSha, resetTo, type GitContext } from "../src/git.ts";
 
 const created: string[] = [];
 
@@ -112,4 +112,21 @@ test("diffFiles reports added and removed lines per file and marks deletions", (
     { path: "b.txt", added: 0, removed: 1, deleted: true },
     { path: "new.txt", added: 1, removed: 0, deleted: false },
   ]);
+});
+
+test("a conflict merge is committed with its markers but the branch stays where it was", () => {
+  const { context, file } = makeRepo();
+  const fork = headSha(context);
+  writeFileSync(file("a.txt"), "theirs\n");
+  git(context, ["commit", "-q", "-am", "main change"]);
+  const main = headSha(context);
+  git(context, ["reset", "-q", "--hard", fork]);
+  writeFileSync(file("a.txt"), "ours\n");
+  git(context, ["commit", "-q", "-am", "branch change"]);
+  const branchTip = headSha(context);
+  const merge = commitConflictMerge(context, main);
+  assert.deepEqual(merge.files, ["a.txt"]);
+  assert.equal(headSha(context), branchTip);
+  assert.deepEqual(git(context, ["rev-list", "--parents", "-n", "1", merge.commit]).trim().split(" ").slice(1), [branchTip, main]);
+  assert.match(git(context, ["show", `${merge.commit}:a.txt`]), /^<<<<<<< /m);
 });

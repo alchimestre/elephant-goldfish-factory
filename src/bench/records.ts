@@ -11,6 +11,8 @@ export const runRecordSchema = z.strictObject({
   rep: z.number().int().min(1),
   costUsd: z.number().min(0),
   capped: z.boolean(),
+  maxTurns: z.number().int().min(0).optional(),
+  longestMs: z.number().min(0).optional(),
   passed: z.boolean().optional(),
   defects: z.number().int().min(0).optional(),
   caught: z.number().int().min(0).optional(),

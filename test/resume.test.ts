@@ -9,7 +9,7 @@ import { git, headSha, type GitContext } from "../src/git.ts";
 import { RETENTION_MS } from "../src/limits.ts";
 import { alreadyMergedSha } from "../src/phases/merge.ts";
 import { collectGarbage, retentionCutoff } from "../src/retention.ts";
-import { deadRuns, isPending, isProcessAlive, RunState, stepToResume } from "../src/run-state.ts";
+import { deadRuns, isPending, isProcessAlive, RunState, runProcessAlive, stepToResume } from "../src/run-state.ts";
 
 const created: string[] = [];
 
@@ -45,6 +45,14 @@ test("a run is dead when its recorded process is gone or its pid now belongs to 
   db.setState("reused", "process_start", "Mon Jan  1 00:00:00 2001");
   const runs = [storedRun("alive", "running", process.pid), storedRun("reused", "running", process.pid), storedRun("dead", "running", exited.pid), storedRun("done", "merged", exited.pid)];
   assert.deepEqual(deadRuns(db, runs).map((run) => run.id), ["reused", "dead"]);
+  db.close();
+});
+
+test("a run whose recorded start time is empty is never declared dead on it", () => {
+  const db = openDb(tempDir());
+  startedRun(db, "unknown");
+  db.setState("unknown", "process_start", "");
+  assert.equal(runProcessAlive(db, storedRun("unknown", "running", process.pid)), true);
   db.close();
 });
 

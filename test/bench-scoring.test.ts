@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { benchConfigurations } from "../src/bench/candidates.ts";
 import type { RunRecord } from "../src/bench/records.ts";
-import { codeReviewWinner, implementerWinner, planReviewWinner, summarize, type ConfigurationSummary } from "../src/bench/scoring.ts";
+import { codeReviewWinner, implementerWinner, planReviewWinner, renderResults, summarize, type ConfigurationSummary } from "../src/bench/scoring.ts";
 
 const SHARE = 1;
 const configurations = benchConfigurations();
@@ -97,4 +97,10 @@ test("results aggregate runs per configuration with status and cost", () => {
   assert.ok(Math.abs(low.costUsd - 0.4) < 1e-9);
   assert.equal(all.find((summary) => summary.key === "implementer/haiku-5-5-medium")?.status, "incomplete");
   assert.equal(all.find((summary) => summary.key === "implementer/haiku-5-5-high")?.status, "incomplete");
+});
+
+test("results table lists pass rate, cost and turns per implementer candidate", () => {
+  const records = implementRuns("haiku-5-5-low", 3, 4, 0.1).map((record, index) => ({ ...record, maxTurns: index + 1 }));
+  const table = renderResults(summaries(records, 4, 1));
+  assert.match(table, /\| haiku-5-5-low \| complete \| 4 \| 75% \| \$0\.40 \| \$0\.133 \| 2\.5 \/ 4 \|/);
 });

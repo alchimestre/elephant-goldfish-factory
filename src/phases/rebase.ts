@@ -12,7 +12,7 @@ import { runAttempt } from "./implement.ts";
 
 const CONFLICT_KEY = "rebase_conflict";
 const CONFLICT_ATTEMPT = 1;
-const CONFLICT_MARKER = /^(<{7}|>{7})( |$)/m;
+const CONFLICT_MARKER = /^(<{7,}|>{7,})( |$)/m;
 const CONFLICT_TASK_TITLE = "Resolve the conflict markers merged in from main: keep the intent of both sides and remove every marker";
 
 export interface ConflictRecord {
@@ -44,6 +44,7 @@ export async function rebaseOntoMain(context: RunContext, spec: Spec, latestMain
   } catch {
     const merge = commitConflictMerge(context.git, latestMain);
     if (merge.files.length > 0) context.state.set(CONFLICT_KEY, JSON.stringify({ base: merge.commit, files: merge.files, resolved: false }));
+    resetTo(context.git, merge.commit, false);
   }
   if (conflictRecord(context)?.resolved === false) await finishConflictTask(context, spec);
   else await reinstall(context);

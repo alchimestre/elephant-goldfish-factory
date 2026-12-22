@@ -14,7 +14,7 @@ import { resumeDeadRuns, resumeInProcess, resumeParkedRuns } from "./resume.ts";
 import { parkedRunsFor } from "./run-state.ts";
 import { collectGarbage } from "./retention.ts";
 import { deployKeyPath } from "./run.ts";
-import { parkedIssueIds, parkedRuns, rejectCanceledSpecReviews } from "./spec-review.ts";
+import { parkedIssueIds, parkedRuns, rejectCanceledSpecReviews, type ParkedRun } from "./spec-review.ts";
 import { TrackerApi, type ClaimedRun } from "./tracker/api.ts";
 import { CLAIM_BACKLOG_LIMIT, CLAIM_POLL_INTERVAL_MS, PARKED_POLL_INTERVAL_MS, PAUSE_POLL_INTERVAL_MS, RUN_PROCESS_TIMEOUT_MS } from "./tracker/constants.ts";
 import { ClaimBacklog } from "./tracker/queue.ts";
@@ -22,6 +22,7 @@ import { projectKeyOf } from "./tracker/review.ts";
 
 const CLI_ENTRY = join(REPO_ROOT, "src", "cli.ts");
 const NO_USAGE = { inputTokens: 0, outputTokens: 0 };
+const PARKING_CLAIM_OUTPUT = "The run is parked for spec review; delegate the issue back to answer.";
 
 type PauseState = "clear" | "waiting" | "resumed";
 
@@ -83,7 +84,8 @@ async function settlePausedRepositories(env: FactoryEnv): Promise<PauseState> {
 
 async function settleRepository(env: FactoryEnv, repoUrl: string, pausedRunIds: string[]): Promise<PauseState> {
   const config = readConfig(env, repoUrl);
-  if (!config || config.paused) return "waiting";
+  if (!config) return pausedRunIds.length > 0 ? "waiting" : "clear";
+  if (config.paused) return "waiting";
   const [oldest] = pausedRunIds;
   if (!oldest) return "clear";
   log(`resuming paused run ${oldest}`);
@@ -147,8 +149,9 @@ async function handleClaim(env: FactoryEnv, api: TrackerApi, run: ClaimedRun): P
 async function superviseRunProcess(env: FactoryEnv, api: TrackerApi, run: ClaimedRun): Promise<string | undefined> {
   if (run.issueId === null || run.issueIdentifier === null) return "the agent run has no issue; the factory runs only delegated requests";
   const repoUrl = findRepository(env, projectKeyOf(run.issueIdentifier));
-  const parkedRunId = parkedRunOf(env, run.issueId);
-  const args = parkedRunId ? resumeProcessArgs(parkedRunId, run, run.issueId) : runProcessArgs(repoUrl, run, run.issueId, run.issueIdentifier);
+  const parked = parkedRunOf(env, run.issueId);
+  if (parked?.parkingAgentRunId === run.id) return endParkingClaim(api, run);
+  const args = parked ? resumeProcessArgs(parked.id, run, run.issueId) : runProcessArgs(repoUrl, run, run.issueId, run.issueIdentifier);
   const result = await startProcess(process.execPath, args, {
     env: stringEnv(process.env),
     timeoutMs: RUN_PROCESS_TIMEOUT_MS,
@@ -158,6 +161,13 @@ async function superviseRunProcess(env: FactoryEnv, api: TrackerApi, run: Claime
   await resumeDeadRuns(env);
   if ((await api.runStatus(run.id)) !== "running") return undefined;
   return `the run process ended (exit code ${result.code}) without ending the agent run:\n${tail(result.stderr, FAILURE_TAIL_CHARS)}`;
+}
+
+// The agent run that parked a run is not the requester's answer: it is back in the queue only because its result post failed.
+async function endParkingClaim(api: TrackerApi, run: ClaimedRun): Promise<undefined> {
+  log(`agent run ${run.id} parked its run and is not an answer; ending it again`);
+  await api.postResult(run.id, run.attempts, { status: "success", output: PARKING_CLAIM_OUTPUT, usage: NO_USAGE });
+  return undefined;
 }
 
 function runProcessArgs(repoUrl: string, run: ClaimedRun, issueId: number, issueIdentifier: string): string[] {
@@ -175,10 +185,10 @@ function resumeProcessArgs(runId: string, run: ClaimedRun, issueId: number): str
   return [CLI_ENTRY, "resume", runId, "--agent-run", String(run.id), "--attempt", String(run.attempts), "--issue-id", String(issueId)];
 }
 
-function parkedRunOf(env: FactoryEnv, issueId: number): string | undefined {
+function parkedRunOf(env: FactoryEnv, issueId: number): ParkedRun | undefined {
   const db = new FactoryDb(join(env.home, "factory.sqlite"));
   try {
-    return parkedRuns(db).find((run) => run.issueId === issueId)?.id;
+    return parkedRuns(db).find((run) => run.issueId === issueId);
   } finally {
     db.close();
   }

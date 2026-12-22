@@ -10,12 +10,14 @@ import { benchHome, checkoutFixture } from "./fixture.ts";
 import { BENCH_PARALLEL_CONFIGURATIONS, BENCH_REPETITIONS, FIRST_REPETITION, PILOT_FILE, PILOT_RUN_CAP_USD, RESULTS_FILE } from "./limits.ts";
 import { appendRecord, readRecords, type RunRecord } from "./records.ts";
 import { runTask, type BenchEnv, type BenchTask } from "./run-task.ts";
+import { deriveSessionLimits, type SessionLimits } from "./session-limits.ts";
 import { renderResults, summarize, type SummaryPlan } from "./scoring.ts";
-import { configurationShareUsd, CostCap, estimateBudget, type BudgetEstimate } from "./spend.ts";
+import { configurationShareUsd, CostCap, estimateBudget, remainingShareUsd, type BudgetEstimate } from "./spend.ts";
 import { currentStamp, writeStamp } from "./stale.ts";
 import type { TaskSet } from "./task-set.ts";
 
 export interface PilotReport extends BudgetEstimate {
+  sessionLimits: SessionLimits;
   runs: RunRecord[];
 }
 
@@ -42,7 +44,7 @@ export async function runPilot(env: FactoryEnv, set: TaskSet): Promise<PilotRepo
     }
   });
   const counts = { implement: set.implementer_tasks.length, "plan-review": set.plan_review_tasks.length, "code-review": set.code_review_tasks.length };
-  const report = { runs, ...estimateBudget(runs, counts, BENCH_REPETITIONS) };
+  const report = { sessionLimits: deriveSessionLimits(runs), runs, ...estimateBudget(runs, counts, BENCH_REPETITIONS) };
   writeFileSync(PILOT_FILE, `${JSON.stringify(report, null, JSON_INDENT)}\n`);
   return report;
 }
@@ -68,11 +70,12 @@ export async function runFullBench(env: FactoryEnv, set: TaskSet, budgetUsd: num
 // Repetition by repetition, so a configuration that runs out of budget still has whole repetitions behind it.
 async function runConfiguration(bench: BenchEnv, configuration: BenchConfiguration, tasks: BenchTask[], plan: SummaryPlan, store: { records: RunRecord[]; file: string }): Promise<void> {
   const own = () => store.records.filter((record) => record.config === configuration.key);
+  const remainingUsd = () => remainingShareUsd(store.records, configuration.key, plan.shareUsd);
   for (let rep = FIRST_REPETITION; rep <= BENCH_REPETITIONS; rep += 1) {
     for (const item of tasks) {
       if (own().some((record) => record.task === item.task.id && record.rep === rep)) continue;
-      if (own().reduce((spent, record) => spent + record.costUsd, 0) >= plan.shareUsd) return;
-      const record = await runTask(bench, configuration, item, rep, new CostCap(Infinity));
+      if (remainingUsd() <= 0) return;
+      const record = await runTask(bench, configuration, item, rep, new CostCap(remainingUsd()));
       appendRecord(store.file, record);
       store.records.push(record);
     }

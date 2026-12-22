@@ -11,7 +11,7 @@ import { GiveUpError, ParkedError, type ParkReason, type Phase } from "./errors.
 import { adaptHarnesses, withPhaseHooks } from "./extensions/call.ts";
 import { loadExtensions } from "./extensions/load.ts";
 import { activateExtensions, EMPTY_EXTENSIONS, type ExtensionSet } from "./extensions/set.ts";
-import { cloneReadOnly, deployKeySshCommand, fastForwardToRemote, headSha, headTree, type GitContext } from "./git.ts";
+import { cloneReadOnly, deployKeySshCommand, headSha, headTree, type GitContext } from "./git.ts";
 import { exportPinnedFactoryFiles } from "./pinned.ts";
 import { HermesHarness } from "./harness/hermes.ts";
 import { PiHarness } from "./harness/pi.ts";
@@ -34,7 +34,7 @@ import { loadRequest, type Request } from "./request.ts";
 import { applyReroute, clearRouteNote, routeBlockedEvaluate } from "./reroute.ts";
 import { restoreWorktree, stopLeftovers, trackElephantTurns } from "./resume.ts";
 import { isPending, PARK_REASON_KEY, PARKED_UNTIL_KEY, parkReasonOf, RunState, runProcessAlive, stepToResume, type Step } from "./run-state.ts";
-import { applyVerdict, assertRevisionRoundsLeft, awaitSpecApproval, recordSpecReviewMarker, resumeKindOf, reviewVerdict, type ResumeKind } from "./spec-review.ts";
+import { acceptRequesterEdits, applyVerdict, assertRevisionRoundsLeft, awaitSpecApproval, recordSpecReviewMarker, resumeKindOf, reviewVerdict, type ResumeKind } from "./spec-review.ts";
 import { noReporter, prepareTrackerReporter, RunCanceledError, type AgentRunRef, type RunReporter } from "./tracker/reporter.ts";
 import type { RunEnd } from "./tracker/run-end.ts";
 import { logExhaustedWindows, readHermesUsage, usageResetAt } from "./usage-windows.ts";
@@ -277,7 +277,7 @@ async function openWorktree(base: RunBase, from: Step): Promise<RunContext> {
     cloneReadOnly(base.git, base.repoUrl, base.worktree, runBranch(base.id));
     base.state.recordMainSha(headSha(git));
   }
-  const pinned = pinFactoryFiles(base, git);
+  const pinned = pinFactoryFiles(base, git, from);
   const config = readConfig(pinned);
   const extensions = await loadExtensions({ factory: EXTENSIONS_DIR, target: join(pinned, TARGET_EXTENSIONS_PATH) });
   activateExtensions(extensions, join(base.dir, "roles"));
@@ -287,10 +287,15 @@ async function openWorktree(base: RunBase, from: Step): Promise<RunContext> {
 }
 
 // Config and extensions come from the main commit the run cloned, never from the worktree a session can write.
-function pinFactoryFiles(base: RunBase, git: GitContext): string {
+// They are exported once, at baseline: after sessions ran, the worktree's .git is not trusted to hold the commit's objects.
+export function pinFactoryFiles(base: Pick<RunBase, "state" | "dir">, git: GitContext, from: Step): string {
+  const pinned = join(base.dir, PINNED_DIR);
+  if (from !== "baseline") {
+    if (!existsSync(pinned)) throw new GiveUpError("baseline", "the factory files pinned at baseline are missing");
+    return pinned;
+  }
   const sha = base.state.mainSha();
   if (!sha) throw new GiveUpError("baseline", "the run recorded no main commit to read the factory config from");
-  const pinned = join(base.dir, PINNED_DIR);
   exportPinnedFactoryFiles(git, sha, pinned);
   return pinned;
 }
@@ -343,7 +348,7 @@ async function settleWorktree(context: RunContext, from: Step, resumedFrom?: Res
     context.state.completeStep("baseline");
     return;
   }
-  if (resumedFrom === "revision") fastForwardToRemote(context.git, context.repoUrl, runBranch(context.id));
+  if (resumedFrom === "revision") acceptRequesterEdits(context, runBranch(context.id));
   if (resumedFrom === "repository_paused" || resumedFrom === "approval") {
     enter(context, "baseline");
     await baselinePhase(context, true);
@@ -419,7 +424,8 @@ function specOfRun(context: RunContext): Spec {
 }
 
 async function planStep(context: RunContext, elephant: Elephant): Promise<Stage> {
-  await awaitSpecApproval(context, runBranch(context.id));
+  const backToAlign = await awaitSpecApproval(context, runBranch(context.id));
+  if (backToAlign) return backToAlign;
   enter(context, "plan");
   await withPhaseHooks(context, "plan", () => planPhase(context, elephant, specOfRun(context)));
   completeStepAndNote(context, "plan");
@@ -447,13 +453,16 @@ async function implementEveryTask(context: RunContext, elephant: Elephant, spec:
   return undefined;
 }
 
-async function evaluateStep(context: RunContext, elephant: Elephant, rerun?: EvaluateRerun): Promise<Stage> {
+export async function evaluateStep(context: RunContext, elephant: Elephant, rerun?: EvaluateRerun): Promise<Stage> {
   enter(context, "evaluate");
   const spec = specOfRun(context);
-  const report = await withPhaseHooks(context, "evaluate", () => evaluatePhase(context, spec, readTaskList(context.dir), rerun));
+  const { report, head, tree } = await withPhaseHooks(context, "evaluate", async () => {
+    const evaluated = await evaluatePhase(context, spec, readTaskList(context.dir), rerun);
+    return { report: evaluated, head: headSha(context.git), tree: headTree(context.git) };
+  });
   if (report.passed) {
     context.db.transaction(() => {
-      context.state.recordEvaluated(headSha(context.git), headTree(context.git));
+      context.state.recordEvaluated(head, tree);
       context.state.completeStep("evaluate");
     });
     return "merge";

@@ -13,6 +13,7 @@ export const PARK_REASON_KEY = "park_reason";
 const PARK_COUNT_KEY = "park_count";
 const PROCESS_START_KEY = "process_start";
 const MAIN_SHA_KEY = "main_sha";
+const EVALUATE_BASE_KEY = "evaluate_base";
 const EVALUATED_HEAD_KEY = "evaluated_head";
 const EVALUATED_TREE_KEY = "evaluated_tree";
 const RESERVE_RELEASED_KEY = "reserve_released";
@@ -62,10 +63,18 @@ export function isProcessAlive(pid: number): boolean {
 }
 
 // A pid that a later process reused is not the run process: the start time recorded with the run must match.
+// A start time that is missing, recorded empty or unreadable now is unknown, and unknown never proves the run dead.
 export function runProcessAlive(db: FactoryDb, run: StoredRun): boolean {
   if (!isProcessAlive(run.pid)) return false;
   const recorded = db.getState(run.id, PROCESS_START_KEY);
-  return recorded === undefined || processStartTime(run.pid) === recorded;
+  if (!recorded) return true;
+  const current = processStartTime(run.pid);
+  return current === undefined || current === recorded;
+}
+
+// `ps` can fail once under load; an empty record would make the run look reused-pid dead forever.
+function startTimeOf(pid: number): string {
+  return processStartTime(pid) ?? processStartTime(pid) ?? "";
 }
 
 export function deadRuns(db: FactoryDb, runs: readonly StoredRun[]): StoredRun[] {
@@ -140,6 +149,15 @@ export class RunState implements StateStore {
     const head = this.get(EVALUATED_HEAD_KEY);
     const tree = this.get(EVALUATED_TREE_KEY);
     return head && tree ? { head, tree } : undefined;
+  }
+
+  // The main Evaluate last synced the branch with.
+  evaluateBase(): string | undefined {
+    return this.get(EVALUATE_BASE_KEY) || undefined;
+  }
+
+  recordEvaluateBase(sha: string): void {
+    this.set(EVALUATE_BASE_KEY, sha);
   }
 
   recordEvaluated(head: string, tree: string): void {
@@ -272,7 +290,7 @@ export class RunState implements StateStore {
   }
 
   recordProcessStart(): void {
-    this.set(PROCESS_START_KEY, processStartTime(process.pid) ?? "");
+    this.set(PROCESS_START_KEY, startTimeOf(process.pid));
   }
 
   trackedProcessGroups(): TrackedGroup[] {
@@ -287,6 +305,6 @@ export class RunState implements StateStore {
   }
 
   groupTracker() {
-    return { started: (pid: number) => this.set(`${PROCESS_GROUP_PREFIX}${pid}`, processStartTime(pid) ?? ""), ended: (pid: number) => this.forgetProcessGroup(pid) };
+    return { started: (pid: number) => this.set(`${PROCESS_GROUP_PREFIX}${pid}`, startTimeOf(pid)), ended: (pid: number) => this.forgetProcessGroup(pid) };
   }
 }

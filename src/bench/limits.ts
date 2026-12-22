@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { MS_PER_SECOND } from "../limits.ts";
 import { REPO_ROOT } from "../paths.ts";
 
 export const IMPLEMENTER_TASKS = 20;
@@ -23,7 +24,8 @@ export const RATE_EPSILON = 1e-9;
 
 export const CENTS_PER_USD = 100;
 export const PERCENT = 100;
-export const PI_VERSION_TIMEOUT_MS = 30_000;
+const PI_VERSION_TIMEOUT_SECONDS = 30;
+export const PI_VERSION_TIMEOUT_MS = PI_VERSION_TIMEOUT_SECONDS * MS_PER_SECOND;
 
 export const BENCH_DIR = join(REPO_ROOT, "bench");
 export const TASK_SET_FILE = join(BENCH_DIR, "task-set.yaml");

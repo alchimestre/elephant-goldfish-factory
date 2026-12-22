@@ -19,6 +19,10 @@ export function readTaskFile(runDir: string): TaskList {
   return { tasks, diffEstimateLines: diff_estimate_lines };
 }
 
+export function writeTaskFile(runDir: string, list: TaskList): void {
+  writeFileSync(join(runDir, TASK_LIST_FILE), JSON.stringify({ diff_estimate_lines: list.diffEstimateLines, tasks: list.tasks }, null, JSON_INDENT));
+}
+
 export function readTaskList(runDir: string): Task[] {
   return readTaskFile(runDir).tasks;
 }
@@ -57,7 +61,7 @@ export async function requestTaskList(context: RunContext, elephant: Elephant, s
     }
     assertEstimateWithinCap(parsed.diffEstimateLines, context.config.diff_cap_lines);
     const written = previous ? { diffEstimateLines: previous.diffEstimateLines + parsed.diffEstimateLines, tasks: [...previous.tasks, ...parsed.tasks] } : parsed;
-    writeFileSync(join(context.dir, TASK_LIST_FILE), JSON.stringify({ diff_estimate_lines: written.diffEstimateLines, tasks: written.tasks }, null, JSON_INDENT));
+    if (!previous) writeTaskFile(context.dir, written);
     return written;
   }
   throw new GiveUpError(phase, `no valid task list after ${PLAN_REPLY_ATTEMPTS} replies: ${lastProblem}`);

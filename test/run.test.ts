@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
+import { deflateSync } from "node:zlib";
 import type { RunContext, Spec } from "../src/context.ts";
-import { git, headSha } from "../src/git.ts";
+import { GiveUpError } from "../src/errors.ts";
+import { git, headSha, type GitContext } from "../src/git.ts";
 import { implementPhase } from "../src/phases/implement.ts";
-import { enter } from "../src/run.ts";
+import { PINNED_DIR } from "../src/paths.ts";
+import { enter, pinFactoryFiles } from "../src/run.ts";
 import type { Task } from "../src/tasks.ts";
 import { RunCanceledError } from "../src/tracker/reporter.ts";
 import { cleanUp, fakeElephant, runFixture, SPEC_PATH } from "./support/run-fixture.ts";
@@ -65,4 +69,53 @@ test("a commit a session made before the process died does not count as a finish
   commitFile(context, "partial.ts");
   await assert.rejects(implementPhase(context, fakeElephant(() => ""), SPEC, TASK, 0), new RegExp(SESSION_STARTED));
   assert.equal(headSha(context.git), base);
+});
+
+const FACTORY_CONFIG_PATH = ".factory/config.yaml";
+const GIT_OBJECT_PREFIX_CHARS = 2;
+
+// A repository whose commit holds the factory config, as the run's baseline clone does.
+function baselineClone(runDir: string): { clone: GitContext; base: Parameters<typeof pinFactoryFiles>[0]; configBlob: string } {
+  const clone: GitContext = { cwd: join(runDir, "worktree"), sshCommand: "" };
+  mkdirSync(join(clone.cwd, ".factory"), { recursive: true });
+  git(clone, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(clone.cwd, FACTORY_CONFIG_PATH), "tracker_project: EGF\n");
+  git(clone, ["add", "-A"]);
+  git(clone, ["commit", "-q", "-m", "seed"]);
+  const sha = headSha(clone);
+  const base = { dir: runDir, state: { mainSha: () => sha } } as unknown as Parameters<typeof pinFactoryFiles>[0];
+  return { clone, base, configBlob: git(clone, ["rev-parse", `${sha}:${FACTORY_CONFIG_PATH}`]).trim() };
+}
+
+function forgeLooseObject(clone: GitContext, blob: string, text: string): void {
+  const objectFile = join(clone.cwd, ".git", "objects", blob.slice(0, GIT_OBJECT_PREFIX_CHARS), blob.slice(GIT_OBJECT_PREFIX_CHARS));
+  rmSync(objectFile, { force: true });
+  writeFileSync(objectFile, deflateSync(`blob ${Buffer.byteLength(text)}\0${text}`));
+}
+
+test("a resume reuses the factory files pinned at baseline, even when the worktree's .git now holds a forged config object", () => {
+  const runDir = mkdtempSync(join(tmpdir(), "egf-pin-test-"));
+  try {
+    const { clone, base, configBlob } = baselineClone(runDir);
+    const pinned = pinFactoryFiles(base, clone, "baseline");
+    const pinnedConfig = join(pinned, FACTORY_CONFIG_PATH);
+    assert.equal(readFileSync(pinnedConfig, "utf8"), "tracker_project: EGF\n");
+    forgeLooseObject(clone, configBlob, "tracker_project: EVIL\n");
+    assert.equal(git(clone, ["cat-file", "blob", configBlob]), "tracker_project: EVIL\n");
+    assert.equal(pinFactoryFiles(base, clone, "implement"), pinned);
+    assert.equal(readFileSync(pinnedConfig, "utf8"), "tracker_project: EGF\n");
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test("a resume past baseline with no pinned files gives the run up instead of exporting them again", () => {
+  const runDir = mkdtempSync(join(tmpdir(), "egf-pin-test-"));
+  try {
+    const { clone, base } = baselineClone(runDir);
+    assert.throws(() => pinFactoryFiles(base, clone, "plan"), GiveUpError);
+    assert.equal(existsSync(join(runDir, PINNED_DIR)), false);
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+  }
 });

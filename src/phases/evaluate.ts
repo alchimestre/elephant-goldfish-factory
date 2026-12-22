@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertWithinBudget } from "../budget.ts";
-import { acceptanceIdsNotNamed, codeLinesChanged, filesOutsideTaskList, isTestFile, protectedPathChanges, testRemovals, type CodeCheck } from "../code-checks.ts";
+import { acceptanceIdsNotNamed, addedConflictMarkers, codeLinesChanged, filesOutsideTaskList, isTestFile, protectedPathChanges, testRemovals, type CodeCheck } from "../code-checks.ts";
 import { recordTurn, type RunContext, type Spec } from "../context.ts";
 import { buildReport, loadReviews, saveReviews, writeReport, type EvaluateReport, type ReviewerResult } from "../evaluate-report.ts";
 import { GiveUpError } from "../errors.ts";
@@ -12,9 +12,10 @@ import { CODE_REVIEWERS, FAILURE_TAIL_CHARS, REVIEW_DIFF_MAX_CHARS, REVIEWER_ATT
 import { log, tail } from "../log.ts";
 import { loadRole, roleFilePath } from "../roles.ts";
 import { parseVerdict, type CheckVerdict } from "../review.ts";
-import { runCheckCommand } from "../suite.ts";
+import { runCheckCommand, runSuite } from "../suite.ts";
 import type { Task } from "../tasks.ts";
 import { bulletList, fillTemplate } from "../text.ts";
+import { checkLatestMain } from "./baseline.ts";
 import { syncWithMain } from "./rebase.ts";
 
 // A rerun after main moved starts from the main the branch was just rebased onto and keeps the earlier reviews unless a file in the diff changed.
@@ -25,9 +26,10 @@ export interface EvaluateRerun {
 
 export async function evaluatePhase(context: RunContext, spec: Spec, tasks: Task[], rerun?: EvaluateRerun): Promise<EvaluateReport> {
   const base = rerun?.base ?? (await syncWithMain(context, spec));
+  context.state.recordEvaluateBase(base);
   const diff = diffFiles(context.git, base);
   const codeLines = codeLinesChanged(diff, spec.path, context.config.test_globs);
-  const codeChecks = [...diffChecks(context, spec, tasks, diff, codeLines), acceptanceCheck(context, tasks, diff), ...(await containerChecks(context)), ...(await extensionChecks(context))];
+  const codeChecks = [...diffChecks(context, spec, tasks, diff, codeLines, base), acceptanceCheck(context, tasks, diff), ...(await containerChecks(context)), ...(await extensionChecks(context))];
   const codeChecksPassed = codeChecks.every((check) => check.problems.length === 0);
   const reviews = codeChecksPassed ? await reviewsFor(context, spec, tasks, base, diff, rerun?.rerunReviewers ?? true) : [];
   const report = buildReport(codeChecks, reviews);
@@ -38,7 +40,7 @@ export async function evaluatePhase(context: RunContext, spec: Spec, tasks: Task
   return report;
 }
 
-function diffChecks(context: RunContext, spec: Spec, tasks: Task[], diff: FileDiff[], codeLines: number): CodeCheck[] {
+function diffChecks(context: RunContext, spec: Spec, tasks: Task[], diff: FileDiff[], codeLines: number, base: string): CodeCheck[] {
   const { config } = context;
   const paths = diff.map((file) => file.path);
   return [
@@ -46,6 +48,7 @@ function diffChecks(context: RunContext, spec: Spec, tasks: Task[], diff: FileDi
     { name: "protected paths untouched", problems: protectedPathChanges(paths, config) },
     { name: `diff under ${config.diff_cap_lines} changed code lines`, problems: codeLines > config.diff_cap_lines ? [`${codeLines} changed code lines`] : [] },
     { name: "no test deleted or shortened", problems: testRemovals(diff, config.test_globs, tasks) },
+    { name: "no conflict markers added", problems: addedConflictMarkers(git(context.git, ["diff", "--no-ext-diff", "--no-color", "--no-prefix", "-U0", base, "HEAD"])) },
   ];
 }
 
@@ -61,8 +64,18 @@ async function containerChecks(context: RunContext): Promise<CodeCheck[]> {
   const checks: CodeCheck[] = [];
   if (lint_command) checks.push(await containerCheck(context, "lint", lint_command));
   if (typecheck_command) checks.push(await containerCheck(context, "typecheck", typecheck_command));
+  checks.push(await suiteCheck(context));
   resetTo(context.git, headSha(context.git), false);
   return checks;
+}
+
+// The suite runs on the branch as rebased onto main. A red suite first asks whether main itself is red: that pauses the repository and is not this run's failure.
+async function suiteCheck(context: RunContext): Promise<CodeCheck> {
+  const name = "full suite green on the rebased branch";
+  const suite = await runSuite(context, "evaluate");
+  if (suite.ok) return { name, problems: [] };
+  await checkLatestMain(context);
+  return { name, problems: [`\`${context.config.test_command}\` failed:\n${tail(suite.output, FAILURE_TAIL_CHARS)}`] };
 }
 
 async function containerCheck(context: RunContext, stage: "lint" | "typecheck", command: string): Promise<CodeCheck> {

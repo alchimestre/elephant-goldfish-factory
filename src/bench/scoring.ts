@@ -6,7 +6,12 @@ import type { RunRecord, TaskKind } from "./records.ts";
 
 export type ConfigurationStatus = "complete" | "over budget" | "incomplete";
 
-export interface ReviewTally {
+export interface TurnStats {
+  meanTurns: number;
+  maxTurns: number;
+}
+
+export interface ReviewTally extends TurnStats {
   runs: number;
   costUsd: number;
   defects: number;
@@ -23,7 +28,7 @@ export interface ConfigurationSummary {
   status: ConfigurationStatus;
   runs: number;
   costUsd: number;
-  implement: { runs: number; passed: number; costUsd: number };
+  implement: TurnStats & { runs: number; passed: number; costUsd: number };
   planReview: ReviewTally;
   codeReview: ReviewTally;
 }
@@ -67,7 +72,12 @@ function statusOf(runs: number, costUsd: number, expected: number, shareUsd: num
 
 function implementTally(records: readonly RunRecord[]) {
   const own = records.filter((record) => record.kind === "implement");
-  return { runs: own.length, passed: own.filter((record) => record.passed).length, costUsd: sum(own.map((record) => record.costUsd)) };
+  return { runs: own.length, passed: own.filter((record) => record.passed).length, costUsd: sum(own.map((record) => record.costUsd)), ...turnStats(own) };
+}
+
+function turnStats(records: readonly RunRecord[]): TurnStats {
+  const turns = records.map((record) => record.maxTurns ?? 0);
+  return { meanTurns: rate(sum(turns), turns.length), maxTurns: Math.max(0, ...turns) };
 }
 
 function reviewTally(records: readonly RunRecord[], kind: TaskKind): ReviewTally {
@@ -75,6 +85,7 @@ function reviewTally(records: readonly RunRecord[], kind: TaskKind): ReviewTally
   const clean = own.filter((record) => record.defects === 0);
   return {
     runs: own.length,
+    ...turnStats(own),
     costUsd: sum(own.map((record) => record.costUsd)),
     defects: sum(own.map((record) => record.defects ?? 0)),
     caught: sum(own.map((record) => record.caught ?? 0)),
@@ -128,21 +139,34 @@ export function codeReviewWinner(summaries: readonly ConfigurationSummary[]): Ve
 export function renderResults(summaries: readonly ConfigurationSummary[]): string {
   const implementers = summaries.filter((summary) => summary.family === "implementer");
   const reviewers = summaries.filter((summary) => summary.family === "reviewer");
-  const implementer = implementerWinner(implementers);
-  const plan = planReviewWinner(reviewers);
-  const code = codeReviewWinner(reviewers);
   return [
     "# Goldfish bench results",
     "",
-    "| Family | Candidate | Status | Runs | Cost | Result |",
-    "|---|---|---|---|---|---|",
-    ...summaries.map(resultRow),
+    "Turns are the mean and the maximum, per run, of the turns of the run's longest session. A code-review run is a trio.",
+    "",
+    "## Implementers",
+    "",
+    "| Candidate | Status | Runs | Pass rate | Cost | Cost per passed task | Turns |",
+    "|---|---|---|---|---|---|---|",
+    ...implementers.map(implementerRow),
+    "",
+    "## Plan reviewers",
+    "",
+    "| Candidate | Status | Runs | Defect recall | Clean lists flagged | Cost per review | Turns |",
+    "|---|---|---|---|---|---|---|",
+    ...reviewers.map((summary) => reviewerRow(summary, "plan-review")),
+    "",
+    "## Code reviewers",
+    "",
+    "| Candidate | Status | Runs | Defects missed | Clean changes blocked | Cost per trio | Turns |",
+    "|---|---|---|---|---|---|---|",
+    ...reviewers.map((summary) => reviewerRow(summary, "code-review")),
     "",
     "## Winners",
     "",
-    `- Implementers: ${winnerLine(implementer)}`,
-    `- Plan reviewers: ${winnerLine(plan)}`,
-    `- Code reviewers: ${winnerLine(code)}`,
+    `- Implementers: ${winnerLine(implementerWinner(implementers))}`,
+    `- Plan reviewers: ${winnerLine(planReviewWinner(reviewers))}`,
+    `- Code reviewers: ${winnerLine(codeReviewWinner(reviewers))}`,
     "",
   ].join("\n");
 }
@@ -151,19 +175,20 @@ function winnerLine(verdict: Verdict): string {
   return verdict.winner ? `${verdict.winner} (${verdict.reason})` : `none (${verdict.reason})`;
 }
 
-function resultRow(summary: ConfigurationSummary): string {
-  const result = summary.family === "implementer" ? implementerResult(summary) : reviewerResult(summary);
-  return `| ${summary.family} | ${summary.candidate}${summary.reference ? " (reference)" : ""} | ${summary.status} | ${summary.runs} | $${summary.costUsd.toFixed(2)} | ${result} |`;
+const candidateName = (summary: ConfigurationSummary) => `${summary.candidate}${summary.reference ? " (reference)" : ""}`;
+const turnsCell = ({ meanTurns, maxTurns }: TurnStats) => `${meanTurns.toFixed(1)} / ${maxTurns}`;
+
+function implementerRow(summary: ConfigurationSummary): string {
+  const { implement } = summary;
+  const cells = [candidateName(summary), summary.status, implement.runs, percent(passRate(summary)), `$${implement.costUsd.toFixed(2)}`, `$${costPerPassed(summary).toFixed(3)}`, turnsCell(implement)];
+  return `| ${cells.join(" | ")} |`;
 }
 
-function implementerResult(summary: ConfigurationSummary): string {
-  return `passed ${percent(passRate(summary))}, $${costPerPassed(summary).toFixed(3)} per passed task`;
-}
-
-function reviewerResult({ planReview, codeReview }: ConfigurationSummary): string {
-  const plan = `plan: caught ${percent(catchRate(planReview))}, clean flagged ${percent(cleanRaisedRate(planReview))}`;
-  const code = `code: missed ${percent(missRate(codeReview))}, clean blocked ${percent(cleanRaisedRate(codeReview))}`;
-  return `${plan}; ${code}`;
+function reviewerRow(summary: ConfigurationSummary, kind: "plan-review" | "code-review"): string {
+  const tally = kind === "plan-review" ? summary.planReview : summary.codeReview;
+  const outcome = kind === "plan-review" ? percent(catchRate(tally)) : percent(missRate(tally));
+  const cells = [candidateName(summary), summary.status, tally.runs, outcome, percent(cleanRaisedRate(tally)), `$${costPerRun(tally).toFixed(3)}`, turnsCell(tally)];
+  return `| ${cells.join(" | ")} |`;
 }
 
 function percent(value: number): string {

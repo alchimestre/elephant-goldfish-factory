@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { FactoryEnv } from "../env.ts";
 import { TrackerApi } from "./api.ts";
 import { SPEC_REVIEW_COLUMN } from "./columns.ts";
-import { FEED_PAGE_SIZE } from "./constants.ts";
+import { FEED_PAGE_SIZE, REQUESTER_FEEDBACK_MAX_CHARS } from "./constants.ts";
 
 const NO_FEED_ENTRY = 0;
 const CANCELED_STATE_TYPE = "canceled";
@@ -10,7 +10,7 @@ const COMMENT_KIND = "comment";
 
 const issueSchema = z.object({ identifier: z.string(), columnId: z.number(), createdByUserId: z.string() });
 const columnsSchema = z.object({ columns: z.array(z.object({ id: z.number(), name: z.string(), stateType: z.string() })) });
-const feedSchema = z.object({ items: z.array(z.object({ id: z.number(), kind: z.string(), body: z.string().nullable() })) });
+const feedSchema = z.object({ items: z.array(z.object({ id: z.number(), kind: z.string(), body: z.string().nullable(), actorUserId: z.string().nullish() })) });
 
 export interface TrackerApis {
   reader: TrackerApi;
@@ -47,11 +47,33 @@ export async function latestFeedId(reader: TrackerApi, issueId: number): Promise
   return newest?.id ?? NO_FEED_ENTRY;
 }
 
-// Oldest first, so the elephant reads the requester's comments in the order they were written.
+// Every author's comments, oldest first.
 export async function commentsSince(reader: TrackerApi, issueId: number, marker: number): Promise<string[]> {
+  return (await commentEntriesSince(reader, issueId, marker)).map((entry) => entry.body);
+}
+
+// The requester's own comments only: anyone else's comment is not the requester's answer. Capped, since the text goes into the elephant's prompt.
+export async function requesterCommentsSince(reader: TrackerApi, issueId: number, marker: number): Promise<string[]> {
+  const { createdByUserId } = await readIssue(reader, issueId);
+  const entries = await commentEntriesSince(reader, issueId, marker);
+  return withinTotalLimit(entries.filter((entry) => entry.actorUserId === createdByUserId).map((entry) => entry.body));
+}
+
+async function commentEntriesSince(reader: TrackerApi, issueId: number, marker: number): Promise<{ body: string; actorUserId: string | null | undefined }[]> {
   const entries = await readFeed(reader, issueId);
   const comments = entries.filter((entry) => entry.kind === COMMENT_KIND && entry.id > marker && entry.body);
-  return comments.map((entry) => entry.body as string).reverse();
+  return comments.map((entry) => ({ body: entry.body as string, actorUserId: entry.actorUserId })).reverse();
+}
+
+function withinTotalLimit(comments: string[]): string[] {
+  let room = REQUESTER_FEEDBACK_MAX_CHARS;
+  const kept: string[] = [];
+  for (const comment of comments) {
+    if (room <= 0) break;
+    kept.push(comment.slice(0, room));
+    room -= comment.length;
+  }
+  return kept;
 }
 
 async function readIssue(reader: TrackerApi, issueId: number) {

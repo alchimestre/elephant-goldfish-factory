@@ -120,7 +120,8 @@ class PiSession implements HarnessSession {
         refused = true;
         this.#current?.kill();
       }
-      if (event.type === "turn_start" && options.maxTurns !== undefined && (turns += 1) > options.maxTurns) stop(`the session reached its limit of ${options.maxTurns} turns`);
+      if (event.type === "turn_start") turns += 1;
+      if (event.type === "turn_start" && options.maxTurns !== undefined && turns > options.maxTurns) stop(`the session reached its limit of ${options.maxTurns} turns`);
       options.onEvent?.(event);
       if (event.type === "agent_settled") settled = event.aborted !== true;
       const message = assistantMessage(event);
@@ -139,7 +140,7 @@ class PiSession implements HarnessSession {
     const status = killed ? "killed" : succeeded ? "ok" : "failed";
     const refusal = confined ? "" : "the confine extension did not load, so the session was refused; ";
     const detail = status === "ok" ? undefined : `${stoppedBy ?? refusal}exit ${result.code ?? result.signal}, settled ${settled}: ${result.stderr.trim()}`;
-    return { status, summary, ...totals, durationMs: result.durationMs, detail };
+    return { status, summary, ...totals, durationMs: result.durationMs, turns, detail };
   }
 
   async kill(): Promise<void> {

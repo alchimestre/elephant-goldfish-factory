@@ -9,6 +9,7 @@ export interface TurnResult {
   inputTokens: number;
   outputTokens: number;
   durationMs: number;
+  turns?: number;
   sessionId?: string;
   detail?: string;
 }

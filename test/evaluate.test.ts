@@ -7,13 +7,15 @@ import { parseFactoryConfig } from "../src/config.ts";
 import type { RunContext, Spec } from "../src/context.ts";
 import { FactoryDb } from "../src/db.ts";
 import { EVALUATE_REPORT_FILE } from "../src/evaluate-report.ts";
-import { GiveUpError } from "../src/errors.ts";
+import { GiveUpError, ParkedError } from "../src/errors.ts";
+import { activateExtensions, EMPTY_EXTENSIONS } from "../src/extensions/set.ts";
 import { git, headSha, type GitContext } from "../src/git.ts";
 import type { Harness, TurnResult } from "../src/harness/harness.ts";
 import { loadModels } from "../src/models.ts";
 import { evaluatePhase } from "../src/phases/evaluate.ts";
 import { RunState } from "../src/run-state.ts";
 import type { Task } from "../src/tasks.ts";
+import { activateSandbox, sandbox } from "./support/run-fixture.ts";
 
 const SPEC_PATH = "docs/specs/EGF-1-clamp.md";
 const TASK: Task = { title: "Add clamp", files: ["src/numbers.ts", "test/numbers.test.ts"], acceptance: ["AC-1"], tests: ["test/numbers.test.ts"] };
@@ -30,6 +32,7 @@ const created: string[] = [];
 const closers: Array<() => void> = [];
 
 afterEach(() => {
+  activateExtensions(EMPTY_EXTENSIONS, "");
   closers.splice(0).forEach((close) => close());
   created.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
 });
@@ -61,7 +64,8 @@ function committingReviewer(replies: string[]): Harness {
   };
 }
 
-function setup(reviewerReplies: string[], extraFiles: Record<string, string> = {}) {
+function setup(reviewerReplies: string[], extraFiles: Record<string, string> = {}, suiteResults: boolean[] = []) {
+  activateSandbox(sandbox({}, suiteResults));
   const root = mkdtempSync(join(tmpdir(), "egf-evaluate-test-"));
   created.push(root);
   const origin: GitContext = { cwd: join(root, "origin"), sshCommand: "" };
@@ -88,6 +92,7 @@ function setup(reviewerReplies: string[], extraFiles: Record<string, string> = {
     id: "run-1",
     dir: root,
     worktree,
+    repoUrl: origin.cwd,
     git: clone,
     db,
     state: new RunState(db, "run-1"),
@@ -153,6 +158,28 @@ test("a reviewer that commits cannot change what merges", async () => {
   assert.equal(headSha(context.git), headBefore);
   assert.equal(git(context.git, ["rev-parse", "HEAD^{tree}"]), treeBefore);
   assert.equal(readFileSync(join(context.worktree, "src/numbers.ts"), "utf8"), "export const clamp = 1;\n");
+});
+
+test("a conflict marker line added by the diff blocks before any reviewer runs", async () => {
+  const marked = { "docs/notes.md": "text\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n" };
+  const { context, reviewers } = setup([verdict(true)], marked);
+  const report = await evaluatePhase(context, SPEC, [{ ...TASK, files: [...TASK.files, "docs/notes.md"] }]);
+  assert.equal(report.passed, false);
+  assert.match(report.summary, /no conflict markers added failed: docs\/notes\.md: <<<<<<< HEAD/);
+  assert.equal(reviewers.started(), 0);
+});
+
+test("a red suite on a green main blocks the run with the suite output", async () => {
+  const { context } = setup([verdict(true)], {}, [false, true]);
+  const report = await evaluatePhase(context, SPEC, [TASK]);
+  assert.equal(report.passed, false);
+  assert.match(report.summary, /full suite green on the rebased branch failed/);
+});
+
+test("a red suite on a red main parks the run as repository_paused instead of blocking it", async () => {
+  const { context, reviewers } = setup([verdict(true)], {}, [false, false]);
+  await assert.rejects(evaluatePhase(context, SPEC, [TASK]), (error: unknown) => error instanceof ParkedError && error.reason === "repository_paused");
+  assert.equal(reviewers.started(), 0);
 });
 
 test("a committed symlink named like a test is not followed", async () => {
