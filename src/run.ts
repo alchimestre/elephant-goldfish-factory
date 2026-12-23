@@ -22,7 +22,8 @@ import { finishElephant, memoryLocation, recordOperatorEdits } from "./memory.ts
 import { meterHarnesses } from "./meter.ts";
 import { loadModels } from "./models.ts";
 import { acceptanceIdsIn } from "./tasks.ts";
-import { CONFINE_EXTENSION, EXTENSIONS_DIR, PINNED_DIR, TARGET_EXTENSIONS_PATH } from "./paths.ts";
+import { RUN_IN_CONTAINER } from "./harness/pi/tool-names.ts";
+import { CONFINE_EXTENSION, CONTAINER_TOOL_EXTENSION, EXTENSIONS_DIR, PINNED_DIR, TARGET_EXTENSIONS_PATH } from "./paths.ts";
 import { alignPhase } from "./phases/align.ts";
 import { baselinePhase } from "./phases/baseline.ts";
 import { evaluatePhase, type EvaluateRerun } from "./phases/evaluate.ts";
@@ -261,10 +262,12 @@ export function deployKeyPath(home: string, repoUrl: string): string {
 }
 
 function harnessesFor(env: FactoryEnv, runDir: string, extensions: ExtensionSet = EMPTY_EXTENSIONS): Harnesses {
-  const pi = new PiHarness({ agentDir: join(env.home, "pi-agent"), confineExtension: CONFINE_EXTENSION, tools: extensions.tools });
+  const layout = { agentDir: join(env.home, "pi-agent"), confineExtension: CONFINE_EXTENSION };
+  const pi = new PiHarness({ ...layout, tools: extensions.tools });
+  const containerTool = { name: RUN_IN_CONTAINER, piExtension: CONTAINER_TOOL_EXTENSION };
   return adaptHarnesses(extensions, {
     elephant: new HermesHarness({ runDir, pythonLibs: join(env.home, "pylibs") }),
-    implementer: pi,
+    implementer: new PiHarness({ ...layout, tools: [...extensions.tools, containerTool] }),
     planReviewer: pi,
     codeReviewer: pi,
   });

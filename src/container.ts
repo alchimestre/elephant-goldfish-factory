@@ -61,6 +61,10 @@ function containerArgs(job: ContainerJob, network: boolean): string[] {
   ];
 }
 
+export function offlineContainerArgs(job: ContainerJob): string[] {
+  return containerArgs(job, false);
+}
+
 function runJob(job: ContainerJob, network: boolean, timeoutMs: number): Promise<CommandOutput> {
   const kill = () => void startProcess("docker", ["kill", job.name], { env: hostEnv(), timeoutMs: IMAGE_INSPECT_TIMEOUT_MS });
   return docker(containerArgs(job, network), timeoutMs, kill);

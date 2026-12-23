@@ -164,7 +164,7 @@ The goldfish bench picks the model, effort and harness for implementers and, sep
 - No session writes outside the run worktree: the run process writes the task list and the elephant memory files from the elephant's replies.
 - Tests, lint and type-check run in a Docker container per run: all capabilities dropped, pids, CPU and memory caps, no network, the run worktree as the only mount.
 - Dependencies install with the repository's `install_command` in a separate container step with open network access and the run worktree as the only mount, at run start and again when a file in `manifest_paths` changes. The run container never has network.
-- `factory test`, `factory lint` and `factory typecheck` are on every goldfish's PATH; each runs the target repository's declared command in the container and prints the output.
+- The implementer has a `run_in_container` tool: it runs any command in the run container's image, under the same restrictions, so it can run the tests and read the installed dependencies. Reviewers do not have it.
 - A file in `lockfile_paths` rewritten by that install is allowed when the task lists the manifest.
 - Harness processes reach Anthropic directly; only the commands models run are cut off from the network.
 

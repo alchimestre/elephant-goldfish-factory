@@ -8,6 +8,7 @@ export const EXTENSIONS_DIR = join(REPO_ROOT, "extensions");
 export const PINNED_DIR = "pinned";
 export const TARGET_EXTENSIONS_PATH = join(".factory", "extensions");
 export const CONFINE_EXTENSION = join(REPO_ROOT, "src", "harness", "pi", "confine.ts");
+export const CONTAINER_TOOL_EXTENSION = join(REPO_ROOT, "src", "harness", "pi", "run-in-container.ts");
 
 const DEFAULT_FACTORY_DIRNAME = ".egf";
 

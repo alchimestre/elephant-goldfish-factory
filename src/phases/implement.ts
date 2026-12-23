@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { assertWithinBudget } from "../budget.ts";
 import { RunCaps, taskFailureOptions, TOTAL_IMPLEMENTER_ATTEMPTS } from "../caps.ts";
 import { allowedChanges, changesOutsideTask, testsNotChanged } from "../changes.ts";
+import { killRunContainers } from "../container.ts";
 import { recordTurn, type Elephant, type RunContext, type Spec } from "../context.ts";
 import { decideTaskFailure, type TaskFailureOption } from "../decision-hooks.ts";
 import { GiveUpError } from "../errors.ts";
@@ -103,6 +104,7 @@ export async function runAttempt(context: RunContext, spec: Spec, task: Task, ba
   const onEvent = (event: HarnessEvent) => appendFileSync(eventLog, `${JSON.stringify(event)}\n`);
   const turn = await session.send(taskPrompt(context, spec, task, feedback), { timeoutMs: IMPLEMENTER_TIMEOUT_MS, onEvent });
   await session.close();
+  if (turn.status !== "ok") await killRunContainers(context.id);
   recordTurn(context, { phase: "implement", role, pin, attempt }, turn);
   if (turn.status !== "ok") return failure(turn.summary, `the session ${turn.status}: ${turn.detail ?? ""}`);
   const rejection = checkChanges(context, task, base);

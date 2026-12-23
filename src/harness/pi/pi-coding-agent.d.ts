@@ -1,6 +1,7 @@
 declare module "@earendil-works/pi-coding-agent" {
   interface BashExecOptions {
     env?: NodeJS.ProcessEnv;
+    timeout?: number;
     [option: string]: unknown;
   }
 
